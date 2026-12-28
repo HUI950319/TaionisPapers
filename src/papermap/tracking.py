@@ -422,10 +422,14 @@ class PubMedSource:
             if a is None:
                 continue
             text = lambda el: "".join(el.itertext()).strip() if el is not None else ""  # noqa: E731
-            ids = {i.get("IdType"): (i.text or "").strip() for i in art.iter("ArticleId")}
+            # References also contain ArticleIdList nodes. Only the direct list belongs to this paper.
+            ids = {i.get("IdType"): text(i) for i in art.findall("PubmedData/ArticleIdList/ArticleId")}
             pmid = text(cit.find("PMID")) or ids.get("pubmed")
-            doi = norm_doi(ids.get("doi")) or next((norm_doi(e.text) for e in a.iter("ELocationID")
-                                                    if e.get("EIdType") == "doi" and e.text), None)
+            doi = norm_doi(ids.get("doi"))
+            if not doi:
+                for loc in a.findall("ELocationID[@EIdType='doi']"):
+                    if loc.get("ValidYN") != "N" and (doi := norm_doi(loc.text)):
+                        break
             parts = []
             for ab in a.iter("AbstractText"):
                 label = ab.get("Label")

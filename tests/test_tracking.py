@@ -179,6 +179,31 @@ PUBMED_XML = """<?xml version="1.0"?><PubmedArticleSet>
 </Article></MedlineCitation></PubmedArticle></PubmedArticleSet>"""
 
 
+def test_pubmed_uses_article_ids_not_its_references():
+    xml = """<PubmedArticleSet><PubmedArticle>
+    <MedlineCitation><PMID>101</PMID><Article><ArticleTitle>Study</ArticleTitle>
+      <ELocationID EIdType="doi">10.1002/fallback</ELocationID>
+    </Article></MedlineCitation>
+    <PubmedData><ArticleIdList>
+      <ArticleId IdType="doi">10.1002/STUDY</ArticleId><ArticleId IdType="pmc">PMC101</ArticleId>
+    </ArticleIdList><ReferenceList><Reference><ArticleIdList>
+      <ArticleId IdType="pubmed">202</ArticleId><ArticleId IdType="doi">10.1002/cited</ArticleId>
+      <ArticleId IdType="pmc">PMC202</ArticleId>
+    </ArticleIdList></Reference></ReferenceList></PubmedData>
+    </PubmedArticle></PubmedArticleSet>"""
+    parse = tracking.PubMedSource.parse
+    article, = parse(xml, expected=["101"])
+    assert article["doi"] == "10.1002/study" and article["oa_urls"] == ["pmc:PMC101"]
+    assert article["landing"] == "https://doi.org/10.1002/study"
+
+    # Without its own ArticleIdList, a record can only fall back to its own valid ELocationID.
+    no_ids = xml[:xml.index("<ArticleIdList>")] + xml[xml.index("<ReferenceList>"):]
+    article, = parse(no_ids)
+    assert article["doi"] == "10.1002/fallback" and article["oa_urls"] == []
+    article, = parse(no_ids.replace('EIdType="doi"', 'EIdType="doi" ValidYN="N"'))
+    assert article["doi"] is None and article["landing"] == "https://pubmed.ncbi.nlm.nih.gov/101/"
+
+
 def test_pubmed_fetch_uses_entrez_date_and_parses(config, registry):
     import httpx
 
