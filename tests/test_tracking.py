@@ -142,6 +142,62 @@ def test_watches_and_model_rank(config, registry, pdfs, monkeypatch):
     assert c.post(f"/api/tracking/watches/{aw}", json={"csrf": tok, "delete": True}).json()["ok"]
 
 
+def test_custom_query_watch_without_project_or_gap(config, registry, pdfs, monkeypatch):
+    from papermap import remote_web, tracking_recovery
+
+    config.raw.setdefault("tracking", {}).update(model_rank=False, translate=False)
+    c, pipe, _ = client(config, registry, pdfs)
+    token = _token(c)
+    url = "/api/tracking/watches"
+    query = 'SEER AND ("thyroid cancer" OR "thyroid carcinoma")'
+    body = {"label": "Thyroid cohort", "query": query}
+    assert c.post(url, json=body).status_code == 403
+    body["csrf"] = token
+    assert c.post(url, json=body, headers={remote_web.HEADER: remote_web.SECRET}).status_code == 403
+    for changes in ({"label": " "}, {"query": None}, {"query": "  "}, {"query": "x" * 501},
+                    {"query": "(a OR b"}, {"query": 'a AND "b'}, {"query": "a OR"}, {"query": "()"}):
+        assert not c.post(url, json={**body, **changes}).json()["ok"]
+
+    result = c.post(url, json=body).json()
+    assert result["ok"]
+    wid = result["id"]
+    assert not c.post(url, json={**body, "label": "  thyroid  COHORT "}).json()["ok"]
+    tracking.sync_watches(registry)
+    w, = [w for w in tracking.watches(registry) if w["kind"] == "query"]
+    assert (w["id"], w["label"], w["query"], w["enabled"], w["auto"]) == (wid, body["label"], query, 1, 0)
+    assert all(src.supports("query") for src in tracking.sources(pipe).values())
+    assert tracking.EuropePMC(registry, client=pipe.metadata).supports("query")
+    page = c.get("/tracking").text
+    assert 'href="#tr-watches"' in page and 'id="tr-new-watch"' in page and body["label"] in page
+
+    class QuerySource:
+        def supports(self, kind):
+            return kind == "query"
+
+        def fetch(self, db, watch, since, per_page):
+            assert watch["query"] == query and since == date.today() - timedelta(days=30)
+            return [rec("10.1234/cohort", "One cohort study of surgery and survival")]
+
+    monkeypatch.setattr(tracking, "sources", lambda pipe: {"pubmed": QuerySource()})
+    assert tracking.run(pipe)["new"] == 1
+    candidate, = tracking.candidates(registry)
+    assert any(r["kind"] == "query" and r["label"] == body["label"] for r in candidate["reasons"])
+    assert c.get(f"/tracking/brief?watch={wid}").status_code == 200
+    registry.execute("UPDATE track_cursors SET last_error='limited' WHERE watch_id=?", (wid,))
+    assert [r["id"] for r in tracking_recovery.pending(registry, date.today())] == [wid]
+
+    endpoint = f"{url}/{wid}"
+    assert c.post(endpoint, json={"csrf": token, "enabled": False}).json()["ok"]
+    assert c.post(endpoint, json={"csrf": token, "query": "SEER AND survival"}).json()["ok"]
+    assert not c.post(endpoint, json={"csrf": token, "query": "SEER AND ("}).json()["ok"]
+    tracking.sync_watches(registry)
+    w, = [w for w in tracking.watches(registry) if w["kind"] == "query"]
+    assert w["query"] == "SEER AND survival" and not w["enabled"] and not w["cursors"]
+    assert c.post(endpoint, json={"csrf": token, "delete": True}).json()["ok"]
+    assert not any(w["id"] == wid for w in tracking.watches(registry))
+    assert registry.one("SELECT id FROM track_candidates WHERE id=?", (candidate["id"],))
+
+
 def test_openalex_parse_and_pmc_links():
     w = {"id": "https://openalex.org/W9", "doi": "https://doi.org/10.5555/ABC", "display_name": "T",
          "publication_date": "2026-11-01", "publication_year": 2026, "type": "preprint",

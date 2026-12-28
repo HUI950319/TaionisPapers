@@ -64,7 +64,7 @@ def pending(registry, today: date, *, force=False):
         "FROM track_watches w JOIN track_cursors p ON p.watch_id=w.id AND p.source='pubmed' "
         "LEFT JOIN track_cursors e ON e.watch_id=w.id AND e.source='europepmc' "
         "LEFT JOIN track_state s ON s.key='epmc_checked:' || w.id "
-        "WHERE w.enabled=1 AND w.kind IN ('field','gap') AND p.last_error IS NOT NULL AND trim(w.query)!='' "
+        "WHERE w.enabled=1 AND w.kind IN ('field','gap','query') AND p.last_error IS NOT NULL AND trim(w.query)!='' "
         "ORDER BY w.id")
     return [w for w in rows if force or not _done(w, today)]
 

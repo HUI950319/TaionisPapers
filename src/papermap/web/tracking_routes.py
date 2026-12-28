@@ -345,13 +345,24 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
         except (ValueError, OSError) as exc:
             return {"ok": False, "message": msg(exc)}
 
+    @app.post("/api/tracking/watches")
+    def tracking_add_watch(request: Request, body: dict):
+        check_desktop(request, body)
+        try:
+            wid = tracking.add_query_watch(registry, body.get("label"), body.get("query"))
+        except ValueError as exc:
+            return {"ok": False, "message": msg(exc)}
+        return {"ok": True, "id": wid}
+
     @app.post("/api/tracking/watches/{wid}")
     def tracking_watch(wid: int, body: dict):
         check(body)
+        if running() and (body.get("delete") or "query" in body):
+            return {"ok": False, "message": msg(ValueError("正在检查中，请稍候"))}
         try:
             tracking.set_watch(registry, wid, body.get("enabled"), body.get("query"), bool(body.get("delete")))
         except ValueError as exc:
-            return {"ok": False, "message": str(exc)}
+            return {"ok": False, "message": msg(exc)}
         return {"ok": True}
 
     @app.get("/api/tracking/authors")

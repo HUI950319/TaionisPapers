@@ -20,6 +20,37 @@
     } catch { return {ok: false, message: t("网络错误")}; }
   }
 
+  const watches = document.getElementById("tr-watches");
+  if (watches) {
+    const reveal = () => {
+      const pane = watches.closest("details");
+      if (pane) pane.open = true;
+    };
+    if (location.hash === "#tr-watches") {
+      reveal();
+      watches.scrollIntoView({block: "start"});
+    }
+    root.querySelector('a[href="#tr-watches"]')?.addEventListener("click", reveal);
+  }
+  const watchForm = document.getElementById("tr-new-watch");
+  watchForm?.addEventListener("submit", async e => {
+    e.preventDefault();
+    const save = watchForm.querySelector("button");
+    if (save.disabled) return;
+    save.disabled = true;
+    const error = watchForm.querySelector("[role=alert]");
+    error.hidden = true;
+    const result = await post("/api/tracking/watches", Object.fromEntries(new FormData(watchForm)));
+    if (!result.ok) {
+      error.textContent = result.message || t("保存失败");
+      error.hidden = false;
+      save.disabled = false;
+      return;
+    }
+    history.replaceState(history.state, "", "#tr-watches");
+    location.reload();
+  });
+
   const run = document.getElementById("tr-run");
   const live = document.getElementById("tr-live");
   const panel = document.getElementById("tr-network");
@@ -224,7 +255,11 @@
       const box = w.closest("[data-watch]"), id = box.dataset.watch;
       const body = w.dataset.wact === "save" ? { query: box.querySelector("[data-wquery]").value }
         : { delete: true };
-      if (w.dataset.wact === "delete" && !await window.pmConfirm(t("取消关注这位作者？"))) return;
+      if (body.delete) {
+        const prompt = w.dataset.wact === "delete-query"
+          ? t("删除此订阅？已发现的文献会保留。") : t("取消关注这位作者？");
+        if (!await window.pmConfirm(prompt)) return;
+      }
       const j = await post(`/api/tracking/watches/${id}`, body);
       if (!j.ok) { say(j.message || t("操作失败")); return; }
       say(t("已保存，下次检查生效")); if (body.delete) location.reload();

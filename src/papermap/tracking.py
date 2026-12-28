@@ -1,7 +1,7 @@
 """New-literature tracking around the user's own library (stage 7 task 6, CLAUDE.md §16.2).
 
-Watches: one per active field (auto), papers citing the library, followed authors, open evidence
-gaps. Sources (OpenAlex first; PubMed / bioRxiv plug in through SOURCES) are queried from each
+Watches: one per active field (auto), papers citing the library, followed authors, custom queries,
+and open evidence gaps. Sources (OpenAlex first; PubMed / bioRxiv plug in through SOURCES) are queried from each
 watch's *last successful date*, so a computer that was off for days catches up. Every record is
 de-duplicated into one candidate (DOI, then source ids, then title); each (watch, source) that
 found it is kept as a reason. Scoring is free; the top few dozen can be re-ranked by the model.
@@ -31,7 +31,8 @@ from .registry import Registry, now_iso
 
 log = logging.getLogger(__name__)
 
-KINDS = {"field": L("学科"), "cites": L("引用了库内论文"), "author": L("关注的作者"), "gap": L("证据缺口")}
+KINDS = {"field": L("学科"), "cites": L("引用了库内论文"), "author": L("关注的作者"), "gap": L("证据缺口"),
+         "query": L("自定义")}
 STATUSES = {"new": L("新的"), "later": L("稍后看"), "wanted": L("正在找 PDF"), "imported": L("已收进来"),
             "dismissed": L("不感兴趣")}
 SOURCE_NAMES = {"openalex": "OpenAlex", "pubmed": "PubMed", "biorxiv": "bioRxiv / medRxiv",
@@ -198,15 +199,64 @@ def follow_author(registry: Registry, author_id: str, name: str) -> int:
     return int(registry.one("SELECT id FROM track_watches WHERE kind='author' AND ref=?", (aid,))["id"])
 
 
+def _custom_query(value: str) -> str:
+    q = " ".join(value.split()) if isinstance(value, str) else ""
+    if not q:
+        raise ValueError("检索式不能为空。")
+    if len(q) > 500:
+        raise ValueError("检索式不能超过 500 个字符。")
+    # Validate the common syntax before sending a saved query to multiple sources.
+    invalid = L("请检查检索式。支持英文双引号、括号、AND 和 OR。")
+    if q.count('"') % 2:
+        raise ValueError(invalid)
+    depth, needs_term = 0, True
+    for token in _TOKEN.findall(q):
+        if token == "(":
+            depth += 1
+            needs_term = True
+        elif token == ")":
+            if not depth or needs_term:
+                raise ValueError(invalid)
+            depth -= 1
+        elif token.upper() in ("AND", "OR"):
+            if needs_term:
+                raise ValueError(invalid)
+            needs_term = True
+        elif token.upper() == "NOT" or not token.strip('" '):
+            raise ValueError(invalid)
+        else:
+            needs_term = False
+    if depth or needs_term:
+        raise ValueError(invalid)
+    return q
+
+
+def add_query_watch(registry: Registry, label: str, query: str) -> int:
+    ensure_schema(registry)
+    label = " ".join(label.split()) if isinstance(label, str) else ""
+    if not 1 <= len(label) <= 120:
+        raise ValueError("请输入订阅名称，最多 120 个字符。")
+    query = _custom_query(query)
+    ref = label.casefold()
+    with registry.transaction() as db:
+        if db.execute("SELECT 1 FROM track_watches WHERE kind='query' AND ref=?", (ref,)).fetchone():
+            raise ValueError("已有同名的自定义订阅，请换一个名称。")
+        return int(db.execute(
+            "INSERT INTO track_watches(kind, ref, label, query, auto, query_edited, created_at) "
+            "VALUES ('query',?,?,?,0,1,?)", (ref, label, query, now_iso())).lastrowid)
+
+
 def set_watch(registry: Registry, wid: int, enabled=None, query=None, delete=False) -> None:
     w = registry.one("SELECT * FROM track_watches WHERE id=?", (wid,))
     if w is None:
         raise ValueError("这个订阅不存在。")
     if delete:
-        if w["kind"] != "author":
+        if w["kind"] not in ("author", "query"):
             raise ValueError("自动订阅不能删除，可以停用。")
         registry.execute("DELETE FROM track_watches WHERE id=?", (wid,))
         return
+    if w["kind"] == "query" and query is not None:
+        query = _custom_query(query)
     if enabled is not None:
         registry.execute("UPDATE track_watches SET enabled=?, user_disabled=? WHERE id=?",
                          (1 if enabled else 0, 0 if enabled else 1, wid))
@@ -214,7 +264,11 @@ def set_watch(registry: Registry, wid: int, enabled=None, query=None, delete=Fal
         q = " ".join(str(query).split())[:500]
         if not q:
             raise ValueError("检索式不能为空。")
-        registry.execute("UPDATE track_watches SET query=?, query_edited=1 WHERE id=?", (q, wid))
+        with registry.transaction() as db:
+            db.execute("UPDATE track_watches SET query=?, query_edited=1 WHERE id=?", (q, wid))
+            if w["kind"] == "query" and q != w["query"]:
+                # A changed search starts a fresh discovery window. Keep past candidates.
+                db.execute("DELETE FROM track_cursors WHERE watch_id=?", (wid,))
 
 
 # ------------------------------------------------------------------ sources
@@ -228,7 +282,7 @@ class OpenAlexSource:
         self.md = metadata
 
     def supports(self, kind: str) -> bool:
-        return kind in ("field", "cites", "author", "gap")
+        return kind in ("field", "cites", "author", "gap", "query")
 
     def _get(self, flt: str, search: bool, per_page: int) -> list[dict]:
         params = {"filter": flt, "per_page": per_page, "select": self.SELECT,
@@ -241,7 +295,7 @@ class OpenAlexSource:
 
     def fetch(self, registry: Registry, watch, since: date, per_page: int) -> list[dict]:
         base = f"from_publication_date:{since.isoformat()},type:article|preprint|review|letter"
-        if watch["kind"] in ("field", "gap"):
+        if watch["kind"] in ("field", "gap", "query"):
             return self._get(f"title_and_abstract.search:{watch['query']},{base}", True, per_page)
         if watch["kind"] == "author":
             return self._get(f"author.id:{watch['ref']},{base}", False, 100)
@@ -350,7 +404,7 @@ class PubMedSource:
         self.timeout = timeout or httpx.Timeout(30, connect=12)
 
     def supports(self, kind: str) -> bool:
-        return kind in ("field", "gap")
+        return kind in ("field", "gap", "query")
 
     def _get(self, path: str, params: dict) -> httpx.Response:
         params = {**params, "tool": "PaperMap"}
@@ -483,7 +537,7 @@ class BioRxivSource:
         self._texts: dict[str, TextBatch] = {}
 
     def supports(self, kind: str) -> bool:
-        return kind in ("field", "gap")
+        return kind in ("field", "gap", "query")
 
     def _window(self, server: str, since: date) -> list[dict]:
         if server in self._since and self._since[server] <= since:

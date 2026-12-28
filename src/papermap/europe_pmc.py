@@ -17,7 +17,7 @@ class EuropePMC:
         self.client = client or MetadataClient(registry, min_interval_s=0.4, retries=2)
 
     def supports(self, kind):
-        return kind in ("field", "gap")
+        return kind in ("field", "gap", "query")
 
     def fetch(self, registry, watch, since, per_page):
         q = (watch["query"] or "").strip()
