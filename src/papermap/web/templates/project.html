@@ -9,6 +9,7 @@
     <span class="grow"></span>
     <button type="button" class="ghost-btn" data-jot>✎ {{ _("记一条随笔") }}</button>
     {% if not request.state.remote and p.status == 'active' %}<a class="ghost-btn" href="/tracking/brief?project={{ p.id }}">{{ _("科研情报") }}</a>
+    <a class="ghost-btn" href="/medical-research?topic={{ p.name|urlencode }}">{{ _("专题调研") }}</a>
     <a class="ghost-btn" href="/memory?project={{ p.id }}">{{ _("科研记忆") }}</a>{% endif %}
     {% if p.status == 'active' %}<a class="ghost-btn" href="/write?scope=p:{{ p.id }}">{{ _("综合写作") }}</a>{% endif %}
     <a class="ghost-btn" href="/qa?scope=p:{{ p.id }}">{{ _("在这个项目里提问") }}</a>

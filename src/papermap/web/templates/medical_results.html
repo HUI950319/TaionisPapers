@@ -25,6 +25,7 @@
     <div class="med-paper" data-pid="{{ p.id }}" data-revision="{{ item.revision }}">
       <div class="row">
         <a class="grow med-title" href="/?id={{ p.id }}">P{{ loop.index }} · {{ p.title or p.doi or p.id }}</a>
+        {% if not request.state.remote %}<a class="ghost-btn" href="/zotero-delivery?ids={{ p.id }}">{{ _("Zotero 交付") }}</a>{% endif %}
         {% if item.revision %}
         <a class="ghost-btn" href="/reader/{{ p.id }}" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>
         <button type="button" class="secondary" data-new>{{ _("手动录入") }}</button>
@@ -191,7 +192,8 @@
               <blockquote>{{ result.quote }}</blockquote>
             </div>
           {% endfor %}
-          {% if not group.topic %}<p class="small muted">{{ _("请先补全暴露、修饰因素和结局。") }}</p>{% endif %}
+          {% if group.topic %}<a class="ghost-btn" href="/medical-research?topic={{ group.topic|urlencode }}">{{ _("以此拟定研究问题") }} ↗</a>
+          {% else %}<p class="small muted">{{ _("请先补全暴露、修饰因素和结局。") }}</p>{% endif %}
         </details>
       {% else %}<p class="small muted">{{ _("暂无可分析的已确认结果。") }}</p>{% endfor %}
     </section>

@@ -14,6 +14,7 @@
 {% block content %}
 <div class="sig-page" data-project="{{ s.pid }}" id="signals">
   <header class="tr-head sig-row"><h1>{{ _("科研情报") }}</h1><span class="grow"></span>
+    {% if not request.state.remote %}<a class="ghost-btn" href="/medical-brief">{{ _("医学周报") }}</a>{% endif %}
     {% if s.pid %}<a class="ghost-btn" href="/memory?project={{ s.pid }}">{{ _("科研记忆") }}</a>{% endif %}
     <a class="ghost-btn" href="/tracking">{{ _("新文献") }} ↗</a></header>
   <form method="get" class="sig-row sig-filter">

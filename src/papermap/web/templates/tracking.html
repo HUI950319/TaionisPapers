@@ -12,6 +12,8 @@
     {% if not request.state.remote %}
     <a class="ghost-btn" href="/tracking/brief">{{ _("科研情报") }}</a>
     <a class="ghost-btn" href="/tracking/medical{% if lens %}?lens={{ lens.id }}{% endif %}">{{ _("医学筛选复核") }}</a>
+    <a class="ghost-btn" href="/medical-research">{{ _("专题调研") }}</a>
+    <a class="ghost-btn" href="/medical-brief">{{ _("医学周报") }}</a>
     <a class="ghost-btn" href="#tr-watches">{{ _("订阅") }}</a>
     <button type="button" class="ghost-btn" data-pm-open data-tr-init disabled>{{ _("PubMed 高级检索") }}</button>
     <button type="button" class="ghost-btn" id="tr-network-open" data-tr-init disabled aria-expanded="false" aria-controls="tr-network">

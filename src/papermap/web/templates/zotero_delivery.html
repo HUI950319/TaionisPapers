@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Zotero 交付") }} - Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/zotero-delivery.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+<div class="zd-page">
+  <h2>{{ _("Zotero 交付") }}</h2>
+  <p>{{ _("先在 Zotero 桌面端选中个人文库的目标分类，再预览查重。确认后只新增题录，已有条目保持原样。") }}</p>
+  <p class="small muted">{{ _("仅连接本机 Zotero。不会发送 PDF、附件、笔记或文件路径。Zotero 自身的同步设置仍然生效。") }}</p>
+  <form class="row" method="get" action="/zotero-delivery">
+    <input type="search" class="grow" name="q" value="{{ q|keep }}" autocomplete="off" maxlength="200"
+           placeholder="{{ _("按题名、作者或 DOI 搜索") }}" aria-label="{{ _("搜索论文") }}">
+    <button class="secondary">{{ _("搜索") }}</button>
+  </form>
+  {% if rows %}
+  <div class="zd-grid">
+    <section class="card">
+      <div class="row">
+        <label class="inline small"><input type="checkbox" id="zd-all"> {{ _("全选本页") }}</label>
+        <span id="zd-n" class="grow small muted"></span>
+        <button type="button" class="secondary" id="zd-preview">{{ _("预览查重") }}</button>
+      </div>
+      <div class="zd-choices">
+        {% for row in rows %}
+        <label class="zd-choice">
+          <input type="checkbox" value="{{ row.id }}" name="paper" {% if preselected %}checked{% endif %}>
+          <span>{{ row.title or row.doi or row.id }}
+            <small class="muted">{{ row.journal or '' }} {{ row.year or '' }}{% if row.doi %} · {{ row.doi }}{% endif %}</small>
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+      <div class="row">
+        {% if offset and not preselected %}<a href="?q={{ q|urlencode }}&offset={{ [0,offset-limit]|max }}">{{ _("上一页") }}</a>{% endif %}
+        {% if more %}<a href="?q={{ q|urlencode }}&offset={{ offset+limit }}">{{ _("下一页") }}</a>{% endif %}
+      </div>
+    </section>
+    <section class="card">
+      <strong id="zd-target"></strong>
+      <p id="zd-status" role="status" class="small muted">{{ _("勾选论文后预览，按 DOI、PMID 和规范化题名查重。") }}</p>
+      <button type="button" id="zd-confirm" hidden>{{ _("确认写入 Zotero") }}</button>
+      <div id="zd-rows"></div>
+    </section>
+  </div>
+  {% else %}<p class="muted">{{ _("没有符合条件的论文。") }}</p>{% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/zotero-delivery.js?v={{ static_v }}"></script>{% endblock %}

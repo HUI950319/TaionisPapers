@@ -3411,6 +3411,15 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
     from .medical_results_routes import mount_medical_results
 
     mount_medical_results(app, config, registry, render, json_body, reader_pdf, pipeline.llm)
+
+    from .medical_research_routes import mount_medical_research
+    from .medical_brief_routes import mount_medical_brief
+    from .zotero_delivery_routes import mount_zotero_delivery
+
+    mount_medical_research(app, config, registry, pipeline, render, json_body)
+    mount_medical_brief(app, config, registry, pipeline, render, json_body)
+    mount_zotero_delivery(app, config, registry, pipeline, render, json_body)
+
     from .study_routes import mount_study
 
     mount_study(app, config, registry, pipeline, render, csrf_token, pdf_file, reader_key, workspace_key, busy)

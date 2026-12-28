@@ -6,6 +6,7 @@
   <h2 style="margin:0">{{ title }}</h2><span class="grow"></span>
   {% set medical_ids = request.query_params.get("ids") or items|map(attribute='paper.id')|join(',') %}
   {% if not request.state.remote and medical_ids and medical_ids.split(',')|length <= 32 %}<a class="ghost-btn" href="/medical-results?ids={{ medical_ids|urlencode }}">{{ _("医学结果对比") }}</a>{% endif %}
+  {% if not request.state.remote and medical_ids and medical_ids.split(',')|length <= 32 %}<a class="ghost-btn" href="/zotero-delivery?ids={{ medical_ids|urlencode }}">{{ _("Zotero 交付") }}</a>{% endif %}
   {% if not request.state.remote and 1 <= items|length <= 32 %}<a class="ghost-btn" href="/workbench?papers={{ items|map(attribute='paper.id')|join(',') }}">{{ _("交给工作台") }} ↗</a>{% endif %}
   {% if not request.state.remote and 2 <= items|length <= 32 %}<a class="ghost-btn" href="/study?ids={{ items|map(attribute='paper.id')|join(',') }}">{{ _("多篇阅读") }}</a>{% endif %}
   {% if items|length >= 2 %}<button type="button" class="secondary" id="cmp_sum" style="margin:0">{{ _("生成对比总结") }}</button>{% endif %}

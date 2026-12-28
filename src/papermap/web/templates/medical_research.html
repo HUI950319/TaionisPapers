@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}{{ _("专题调研") }} - Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-research.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+{% set plan = view.plan if view else {} %}
+<div id="medical-research" data-plan="{{ plan.id or '' }}">
+  <header class="row">
+    <h1>{{ _("专题调研") }}</h1>
+    <select id="mr-plans" aria-label="{{ _('调研方案') }}">
+      <option value="">{{ _("新建方案") }}</option>
+      {% for p in plans %}<option value="{{ p.id }}" {% if p.id == plan.id %}selected{% endif %}>#{{ p.id }} · {{ p.title }}</option>{% endfor %}
+    </select>
+    <span class="grow"></span>
+    {% if view %}<a class="ghost-btn" id="mr-export" href="/medical-research/{{ plan.id }}.md" download="medical-research-{{ plan.id }}.md">{{ _("导出 Markdown") }}</a>{% endif %}
+    <a class="ghost-btn" href="/medical-brief">{{ _("医学周报") }}</a>
+    <a class="ghost-btn" href="/tracking">{{ _("新文献") }}</a>
+  </header>
+
+  {% if view %}
+  <h2>{{ plan.title }}</h2>
+  <div class="muted small">{{ plan.framework }} · #{{ plan.id }} · {{ plan.created_at[:16]|replace('T',' ') }} UTC
+    {% if plan.parent_id %} · <a href="/medical-research?plan={{ plan.parent_id }}">{{ _("上一版方案") }} #{{ plan.parent_id }}</a>{% endif %}
+  </div>
+  {% if plan.criteria %}<p>{{ plan.criteria }}</p>{% endif %}
+  {% endif %}
+
+  <details class="card mr-protocol" {% if not view %}open{% endif %}>
+    <summary>{{ _("查看方案或另存为新版") if view else _("新建方案") }}</summary>
+    {% if view %}<p class="small muted">{{ _("新版保留旧方案，单独记录检索与筛选。下方检索按钮始终使用已保存的版本。") }}</p>{% endif %}
+    <form id="mr-plan">
+      <div class="mr-heading">
+        <label>{{ _("研究问题") }}<input name="title" value="{{ plan.title or topic }}" required maxlength="300" placeholder="{{ _('例如，甲状腺癌的治疗获益是否因年龄而异？') }}"></label>
+        <label>{{ _("研究框架") }}<select name="framework"><option>PICO</option><option {% if plan.framework == 'PCC' %}selected{% endif %}>PCC</option></select></label>
+      </div>
+      <div class="mr-grid">
+        {% for k in ('population','intervention','comparison','outcome','concept','context') %}
+        <label {% if k != 'population' %}data-framework="{{ 'PCC' if k in ('concept','context') else 'PICO' }}"{% endif %}>{{ fields[k] }}
+          <input name="{{ k }}" maxlength="2000" value="{{ plan.get(k, '') }}">
+        </label>
+        {% endfor %}
+      </div>
+      <label>{{ fields.criteria }}<textarea name="criteria" maxlength="2000" rows="2">{{ plan.criteria or '' }}</textarea></label>
+      <p class="small muted">{{ _("分库填写检索式。反证检索可补查无效、相反和未重复验证的结果，命中本身不决定证据方向。") }}</p>
+      <div class="mr-grid">
+        {% for k, sample in [('pubmed','(thyroid cancer[tiab]) AND SEER[tiab]'),('europe','TITLE_ABS:"thyroid cancer" AND TITLE_ABS:SEER'),('counter','(thyroid cancer[tiab]) AND (no benefit[tiab] OR conflicting[tiab])')] %}
+        <label>{{ fields[k] }}<textarea name="{{ k }}" rows="4" maxlength="2000" spellcheck="false" placeholder="{{ sample }}">{{ plan.get(k,'') }}</textarea></label>
+        {% endfor %}
+      </div>
+      <div class="row">
+        <button type="button" class="secondary" id="mr-draft">{{ _("用模型补全空白字段") }}</button>
+        <span class="grow"></span><button type="submit">{{ _("另存为新版") if view else _("保存方案") }}</button>
+      </div>
+    </form>
+  </details>
+  <div role="status" id="mr-status" class="small"></div>
+
+  {% if view %}
+  <section class="card">
+    <h3>{{ _("运行检索") }}</h3>
+    <p class="small muted">{{ _("点击后将对应检索式发送到所选数据库。引文追踪仅向 Europe PMC 发送该文 PMID。") }}
+      {{ _("每次最多取回 50 条。仅统计本方案已取回的题录，重复检索也计入取回数。") }}</p>
+    {% for k in ('pubmed','europe','counter') if plan.get(k) %}
+    <div class="mr-query"><button type="button" data-search="{{ k }}" {% if k == 'counter' %}class="secondary"{% endif %}>{{ fields[k] }}</button>
+      <code>{{ plan[k] }}</code>
+    </div>
+    {% endfor %}
+    {% if view.searches %}
+    <details id="mr-history" {% if view.searches[-1].total == none %}open{% endif %}>
+      <summary>{{ _("检索记录") }} · {{ view.searches|length }}</summary>
+      {% for s in view.searches|reverse %}
+      <div class="mr-history">
+        <strong>#{{ s.id }} · {{ sources[s.source] }}</strong> <span class="small muted">{{ s.created_at[:19]|replace('T',' ') }} UTC</span>
+        <div class="small">{% if s.total == none %}<strong class="mr-alert">{{ _("检索失败，命中数未知。") }}</strong>
+          {% else %}{{ _("命中") }} {{ s.total }} · {{ _("取回") }} {{ s.retrieved }} · {{ _("来源过滤") }} {{ s.retrieved-s.accepted }} · {{ _("重复") }} {{ s.accepted-s.added }} · {{ _("新增") }} {{ s.added }}
+          {% if s.partial %} · {{ _("仅取回部分结果") }}{% endif %}{% endif %}
+          {% if s.previous %} · {{ _("接续检索") }} #{{ s.previous }} · {{ _("起始序号") }} {{ s.start_at + 1 }}{% endif %}
+          {% if s.more %}<button type="button" class="secondary" data-search="{{ s.source }}" data-previous="{{ s.id }}">{{ _("取回下一批") }}</button>{% endif %}
+        </div>
+        <div class="small muted">{% if s.source in ('citations','references') %}PMID {% endif %}{{ s.query }}</div>
+        {% if s.translation %}<details><summary>{{ _("PubMed 实际检索式与提示") }}</summary><code>{{ s.translation }}</code></details>{% endif %}
+      </div>
+      {% endfor %}
+    </details>
+    {% endif %}
+  </section>
+
+  {% if view.searches %}
+  <section class="card" id="mr-flow">
+    <div class="row"><h3>{{ _("筛选流程") }}</h3><span class="grow"></span>
+      {% if delivery and delivery|length <= 32 %}<a class="ghost-btn" href="/zotero-delivery?ids={{ delivery|join(',') }}">{{ _("Zotero 交付") }} · {{ _("已在库的纳入论文") }} {{ delivery|length }}</a>{% endif %}
+    </div>
+    <p class="small">{{ _("取回") }} {{ view.retrieved }} · {{ _("来源过滤") }} {{ view.filtered }} · {{ _("重复") }} {{ view.duplicates }} · {{ _("去重后") }} {{ view.records|length }}
+      {% if view.partial %} · <strong>{{ _("仅取回部分结果") }} × {{ view.partial }}</strong>{% endif %}
+      {% if view.failures %} · <strong class="mr-alert">{{ _("检索失败") }} × {{ view.failures }}</strong>{% endif %}
+    </p>
+    <div class="mr-filters">
+      <button type="button" aria-pressed="true" data-filter="">{{ _("全部") }} <b>{{ view.records|length }}</b></button>
+      {% for key, label in states.items() %}<button type="button" aria-pressed="false" data-filter="{{ key }}">{{ label }} <b>{{ view.counts[key] }}</b></button>{% endfor %}
+    </div>
+    {% if view.counts.included %}
+    <p class="small">{{ _("证据方向") }} &nbsp; {% for key,label in directions.items() %}{{ label }} {{ view.directions[key] }} {% if not loop.last %} · {% endif %}{% endfor %}</p>
+    <p class="small muted">{{ _("证据方向由人工复核。条目数不代表独立队列数，不能据此推断效应或因果关系。") }}</p>
+    {% endif %}
+    {% for r in view.records %}
+    <article id="mr-{{ r.id }}" data-state="{{ r.state }}">
+      <div class="mr-paper">
+        <span class="badge soft">{{ states[r.state] }}{% if r.state == 'included' %} · {{ directions[r.direction] }}{% endif %}</span>
+        <strong>{% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer">{{ r.title }} ↗</a>{% else %}{{ r.title }}{% endif %}</strong>
+      </div>
+      <p class="small muted">{{ r.journal }} {{ r.year }} {% if r.pmid %}· PMID {{ r.pmid }}{% endif %} {% if r.doi %}· DOI {{ r.doi }}{% endif %} · {{ _("检索记录") }} #{{ r.origins|join(', #') }}</p>
+      {% if r.note %}<p>{{ r.note }}</p>{% endif %}
+      {% if r.abstract %}<details><summary>{{ _("摘要") }}</summary><p>{{ r.abstract }}</p></details>{% endif %}
+      <div class="row">
+        <button type="button" class="secondary" data-review="{{ r.id }}" data-version="{{ r.version }}">{{ _("筛选与复核") }}</button>
+        {% if r.paper_id %}<a class="ghost-btn" href="/?id={{ r.paper_id }}">{{ _("在文献库中查看") }}</a>{% endif %}
+        <span class="grow"></span>
+        {% if r.pmid %}{% for key in ('references','citations') %}
+          <button type="button" class="ghost-btn" data-search="{{ key }}" data-seed="{{ r.id }}">{{ sources[key] }}</button>
+        {% endfor %}{% endif %}
+      </div>
+      <template>{{ {'state': r.state, 'note': r.get('note',''), 'direction': r.direction, 'quality': r.get('quality',''), 'locator': r.get('locator',''), 'checks': r.checks}|tojson }}</template>
+    </article>
+    {% endfor %}
+  </section>
+  {% endif %}
+  {% endif %}
+  <dialog id="mr-editor">
+    <form>
+      <h3>{{ _("筛选与复核") }}</h3>
+      <p class="small" id="mr-title"></p>
+      <label>{{ _("筛选状态") }}<select name="state">{% for key,label in states.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+      <label>{{ _("筛选理由") }}<textarea name="note" maxlength="2000" rows="3"></textarea></label>
+      <div id="mr-included">
+        <label>{{ _("证据方向") }}<select name="direction">{% for key,label in directions.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+        <div class="row">{% for key,label in checks.items() %}<label><input type="checkbox" name="{{ key }}">{{ label }}</label>{% endfor %}</div>
+        <label>{{ _("原文定位与摘录") }}<textarea name="locator" maxlength="2000" rows="3" placeholder="{{ _('请手动核对全文，填写页码、表图编号和关键原句。') }}"></textarea></label>
+        <label>{{ _("研究设计与质量局限") }}<textarea name="quality" maxlength="2000" rows="2"></textarea></label>
+      </div>
+      <div role="alert" class="mr-alert"></div>
+      <div class="row"><span class="grow"></span><button type="button" class="secondary" id="mr-close">{{ _("取消") }}</button><button type="submit">{{ _("保存复核") }}</button></div>
+    </form>
+  </dialog>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-research.js?v={{ static_v }}"></script>{% endblock %}

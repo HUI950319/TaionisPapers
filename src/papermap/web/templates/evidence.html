@@ -15,6 +15,7 @@
   {% if selected %}
   <div class="ev-filters" data-soft="ev-filters"><label for="question-filter">{{ _("研究问题") }}</label>
     <select id="question-filter">{% for question in questions %}<option value="{{ question.id }}"{% if selected.id == question.id %} selected{% endif %}>{{ question.title }}（{{ question.total }}）</option>{% endfor %}</select>
+    {% if not request.state.remote %}<a class="ghost-btn" href="/medical-research?question={{ selected.id }}">{{ _("专题调研") }}</a>{% endif %}
     <a class="ghost-btn" id="evidence-export" href="/evidence/{{ selected.id }}.md" download="{{ _("Taionis Papers-证据-") }}{{ selected.id }}.md">{{ _("导出 Markdown") }}</a>
   </div>
   <h2 class="ev-question-title">{{ selected.title }}</h2>

@@ -460,13 +460,17 @@ class PubMedSource:
             raise RuntimeError(f"PubMed: HTTP {response.status_code}")
         return response
 
-    def _esearch(self, term: str, limit: int) -> dict:
-        data = self._get("esearch.fcgi", {"db": "pubmed", "term": term, "retmax": limit, "retmode": "json",
-                                           "sort": "relevance"}).json()
+    def _esearch(self, term: str, limit: int, *, start: int = 0) -> dict:
+        params = {"db": "pubmed", "term": term, "retmax": limit, "retmode": "json", "sort": "relevance"}
+        if start:
+            params["retstart"] = start
+        data = self._get("esearch.fcgi", params).json()
         result = data.get("esearchresult") if isinstance(data, dict) else None
         if not isinstance(result, dict) or result.get("ERROR") or not isinstance(result.get("idlist"), list):
             raise RuntimeError("PubMed: invalid response or query")
         ids = result["idlist"]
+        if start and str(result.get("retstart")) != str(start):
+            raise RuntimeError("PubMed: unexpected result offset")
         if (result.get("errorlist") or (not ids and str(result.get("count", 0)) != "0")
                 or not all(isinstance(s, str) and re.fullmatch(r"[1-9][0-9]{0,15}", s) for s in ids)):
             raise RuntimeError("PubMed: invalid response or query")
@@ -1104,6 +1108,12 @@ def run_scheduler(pipeline, stop: threading.Event | None = None, interval_s: flo
         except Exception as exc:  # noqa: BLE001
             log.warning("periodic review failed: %s", exc)
             pipeline.registry.log("warning", f"Periodic review failed: {str(exc)[:200]}")
+        try:
+            from . import medical_brief
+
+            medical_brief.maybe_check(pipeline)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("medical notice check failed: %s", type(exc).__name__)
         try:  # two-week model review for squad roles (only proposes; the researcher adopts)
             from .squad import evaluate
 

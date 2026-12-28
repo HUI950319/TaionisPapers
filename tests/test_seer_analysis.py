@@ -4,6 +4,7 @@ import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from html import escape, unescape
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -181,13 +182,18 @@ def test_grouping_preserves_distinct_scales_and_never_combines_effects(registry)
     assert len(seer._topic({k: "long " * 100 for k in row})) <= 220
 
 
-def test_traceable_gaps_exclude_pending(comparison):
+def test_traceable_gaps_and_prefilled_topic_exclude_pending(comparison):
     web, pid, other, _, row, a, _ = comparison
     extra = {**row, "exposure": "A & B", "confirmed": False}
     web.post(f"/api/medical-results/{pid}/save", json=extra)
     page = web.get(f"/medical-results?ids={pid},{other}").text
+    assert f"/zotero-delivery?ids={pid}" in page
     assert f"#med-result-{a}" in page and f"/reader/{pid}?page=1" in page
     assert "诊断年份有交集" in page and "仅录入亚组结果" in page and "原文标明交互检验 P 值" in page
+    links = [unescape(s) for s in re.findall(r'href="(/medical-research\?topic=[^"]+)"', page)]
+    assert len(links) == 2
+    topics = [parse_qs(urlsplit(link).query)["topic"][0] for link in links]
+    assert all("sex" in t and "OS" in t and "A & B" not in t and QUOTE not in t for t in topics)
     assert "data-count-pending=\"1\"" in page
 
 

@@ -6,7 +6,9 @@
 <header class="settings-header"><div>
   <div class="settings-breadcrumb"><a href="/settings?section=import">{{ _("导入与文件夹") }}</a> <span aria-hidden="true">/</span> Zotero</div>
   <h1>{{ _("从 Zotero 导入") }}</h1>
-</div></header>
+</div>
+{% if not request.state.remote %}<a class="ghost-btn" href="/zotero-delivery">{{ _("Zotero 交付") }}</a>{% endif %}
+</header>
 <p class="muted">{{ _("Taionis Papers 读取 Zotero 数据库的一份") }}<strong>{{ _("副本") }}</strong>{{ _("，Zotero 里的文件和数据都不会被修改（Zotero 开着也没关系）。有 PDF 的条目会像拖进来的论文一样处理：识别 DOI、生成卡片、分类；超过") }} {{ 5 }} {{ _("篇时先在首页给出费用估算，等你确认。重复导入不会产生重复。") }}</p>
 <form method="get" action="/zotero">
   <label for="zdir_input">{{ _("Zotero 数据目录") }}</label>

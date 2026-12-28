@@ -9,6 +9,7 @@
   <div class="tr-head">
     <h1>{{ _("回顾") }}</h1>
     <span class="grow"></span>
+    {% if not request.state.remote %}<a class="ghost-btn" href="/medical-brief{% if v and v.kind == 'week' %}?period={{ v.period }}{% endif %}">{{ _("医学周报") }}</a>{% endif %}
     {% if v %}{% if rep and rep.kb_path %}<a class="ghost-btn" href="/digest/{{ rep.id }}.md">{{ _("下载 Markdown") }}</a>{% endif %}
     <button type="button" id="dg_save">{{ _("更新这份报告") if rep else _("保存这份报告") }}</button>{% endif %}
   </div>

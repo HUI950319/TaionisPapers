@@ -1,0 +1,140 @@
+{% extends "base.html" %}
+{% block title %}{{ _("医学周报") }} · Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-brief.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+<div class="mb-page">
+  <header class="tr-head">
+    <h1>{{ _("医学周报") }}</h1>
+    <span class="grow"></span>
+    <a class="ghost-btn" href="/medical-research">{{ _("专题调研") }}</a>
+    <a class="ghost-btn" href="/tracking/medical">{{ _("医学筛选复核") }}</a>
+    <a class="ghost-btn" href="/medical-brief.md?period={{ b.period }}" download>{{ _("下载 Markdown") }}</a>
+  </header>
+  <nav class="mb-row" aria-label="{{ _('选择时间段') }}">
+    <strong>{{ b.start }} – {{ b.end }}</strong>
+    <a class="tr-tab {{ 'on' if b.period == 'rolling' }}" href="/medical-brief">{{ _("最近七天") }}</a>
+    <a class="tr-tab" href="?period={{ b.previous }}">{{ _("上一周") }}</a>
+    {% if b.following %}<a class="tr-tab" href="?period={{ b.following }}">{{ _("下一周") }}</a>{% endif %}
+    <form method="get" class="mb-row">
+      <input type="week" name="period" required aria-label="{{ _('选择周次') }}" max="{{ b.current }}"
+             value="{{ b.period if b.period != 'rolling' else b.current }}">
+      <button type="submit" class="secondary">{{ _("查看该周") }}</button>
+    </form>
+  </nav>
+  <section>
+    <div class="mb-row"><h2>{{ _("本期新发现") }}</h2>
+      <a href="/tracking/brief">{{ _("科研情报") }}</a></div>
+    <div class="mb-numbers">
+      <div><b>{{ b.total }}</b>{{ _("全部候选") }}</div>
+      <div><b>{{ b.high if b.topics[-1].lenses else '—' }}</b>{{ _("医学主题分 ≥ 6") }}</div>
+      <div><b>{{ b.seer.used if b.topics[0].lenses else '—' }}</b>{{ _("人工确认使用 SEER") }}</div>
+    </div>
+    <div class="mb-table"><table>
+      <thead><tr><th>{{ _("医学主题") }}</th>{% for label in metrics.values() %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for topic in b.topics %}
+        <tr><th scope="row">{{ topic.label }}
+          {% if not topic.lenses %}<small>{{ _("未配置视角") }}</small>
+          {% elif topic.key != 'union' %}
+            <details><summary>{{ _("视角") }} ({{ topic.lenses|length }})</summary>
+            {% for lens in topic.lenses %}<a href="/tracking/medical?lens={{ lens.id }}">{{ lens.name }}</a>{% endfor %}</details>
+          {% endif %}
+        </th>{% for key in metrics %}<td>{{ topic[key] if topic.lenses else '—' }}</td>{% endfor %}</tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% if b.topics[0].lenses %}
+      <p class="small">{{ _("SEER 人工复核") }} ·
+        {% for key,label in seer_sources.items() %}{{ label }} {{ b.seer[key] }} · {% endfor %}
+        {{ _("视角间结论不一致") }} {{ b.seer.conflict }}</p>
+    {% endif %}
+    <p class="muted small">{{ note }} {{ _("同一论文在不同视角的状态可以重叠。主题分不代表实际使用 SEER。") }}</p>
+    {% if b.papers %}
+      <details open>
+        <summary>{{ _("高分候选（最多 12 篇）") }}</summary>
+        <ol class="mb-papers">
+        {% for p in b.papers %}
+          <li><span class="tr-ai">{{ "%g"|format(p.score) }}/10</span>
+            <a href="/tracking?candidate={{ p.id }}#cand-{{ p.id }}">{{ p.title }}</a>
+            <div class="small muted">{% for label in p.topics %}{{ label }} · {% endfor %}{{ statuses[p.status] }}
+              {% if p.url %} · <a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">{{ p.doi }}</a>{% endif %}
+              {% if p.pmid %} · PMID {{ p.pmid }}{% endif %}</div></li>
+        {% endfor %}
+        </ol>
+      </details>
+    {% endif %}
+  </section>
+  <section>
+    <div class="mb-row"><h2>{{ _("来源覆盖") }}</h2><a href="/tracking">{{ _("来源与补查") }}</a></div>
+    {% if b.sources %}
+    <div class="mb-table"><table>
+      <thead><tr><th>{{ _("来源") }}</th><th>{{ _("本期命中候选") }}</th><th>{{ _("当前有检查记录的订阅") }}</th>
+        <th>{{ _("当前失败") }}</th><th>{{ _("最近成功日期") }}</th></tr></thead>
+      <tbody>{% for s in b.sources %}
+        <tr><th scope="row">{{ s.label }}</th><td>{{ s.hits }}</td><td>{{ s.watches }}</td>
+          <td class="{{ 'err-text' if s.errs }}">{{ s.errs if s.watches else '—' }}</td><td>{{ s.newest or '—' }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% else %}<p class="muted">{{ _("暂无来源检查记录。") }}</p>{% endif %}
+    <p class="muted small">{{ _("同一候选可被多个来源命中。检查失败或记录缺失时，命中数只反映已保存的记录。") }}</p>
+  </section>
+  <section>
+    <h2>{{ _("全库证据变动") }}</h2>
+    <div class="mb-grid">{% for key,(label,url) in changes.items() %}
+      {% if key == 'results' and not b.results %}<div><span>{{ label }}</span><b>0</b></div>
+      {% else %}<a href="{{ url }}"><span>{{ label }}</span><b>{{ b.changes[key] }}</b></a>{% endif %}
+    {% endfor %}</div>
+    {% if b.evidence %}<details><summary>{{ _("按研究问题核对新增证据") }}</summary>
+      <ul>{% for q in b.evidence %}<li><a href="/evidence?question={{ q.id }}">{{ q.title }}</a>
+        · {{ _("新增证据摘录") }} {{ q.n }} · {{ _("其中相反证据") }} {{ q.opposing }}</li>{% endfor %}</ul>
+    </details>{% endif %}
+    {% if b.results %}<details id="mb-results" open><summary>{{ _("结构化结果更新行") }}</summary>
+      <ul>{% for p in b.results %}<li><a href="/medical-results?ids={{ p.id }}">{{ p.title or p.id }}</a> · {{ p.n }}</li>{% endfor %}</ul>
+    </details>{% endif %}
+    <h2>{{ _("当前全库待办") }}</h2>
+    <div class="mb-grid">{% for key,(label,url) in pending.items() %}
+      <a href="{{ url }}"><span>{{ label }}</span><b>{{ b.pending[key] }}</b></a>
+    {% endfor %}</div>
+    {% if b.plans %}<details open><summary>{{ _("专题调研（按方案记录计数）") }}</summary>
+      <ul>{% for p in b.plans %}<li><a href="/medical-research?plan={{ p.id }}">{{ p.title }}</a>
+        · {{ _("本期复核纳入") }} {{ p.included }} · {{ _("待全文复核") }} {{ p.fulltext }} · {{ _("全文未获取") }} {{ p.unavailable }}</li>{% endfor %}</ul>
+    </details>{% endif %}
+  </section>
+  {% set cr = b.crossref %}
+  <section id="medical-updates" data-running="{{ 1 if progress.running else 0 }}">
+    <div class="mb-row"><h2>{{ _("更正与撤稿监测") }}</h2>
+      <a href="https://www.crossref.org/documentation/retrieve-metadata/retraction-watch/" rel="noopener noreferrer" target="_blank">Crossref ↗</a>
+    </div>
+    <p class="muted small">{{ _("显示当前文献库的最近一次成功结果。失败时保留旧通知。未发现通知不能排除更正或撤稿。") }}</p>
+    <div class="mb-grid">{% for key,label in coverage.items() %}
+      <div><span>{{ label }}</span><b class="{{ 'err-text' if key == 'failed' and cr.failed }}">{{ cr[key] }}</b></div>
+    {% endfor %}</div>
+    <p class="small">{{ _("仅向 Crossref 发送正式文献库（含待补 PDF）的主 DOI。每批最多 30 条，成功结果缓存 7 天。") }}</p>
+    <div class="mb-row">
+      <button type="button" id="mb-check" {% if cr.fresh == cr.total or progress.running %}disabled{% endif %}>{{ _("检查下一批 DOI") }}</button>
+      <label><input type="checkbox" id="mb-auto" {{ 'checked' if auto }}> {{ _("自动检查（每 24 小时最多一批）") }}</label>
+      <span class="small" role="status" id="mb-status"></span>
+    </div>
+    {% if cr.last %}<p class="small muted">{{ _("最近尝试") }} {{ cr.last[:16]|replace('T',' ') }} UTC</p>{% endif %}
+    {% if cr.problems %}
+      <details><summary class="err-text">{{ _("检查失败的 DOI（最多 12 条）") }}</summary>
+        <ul>{% for item in cr.problems %}<li><a href="{{ item.url }}" rel="noopener noreferrer" target="_blank">{{ item.doi }}</a> · {{ item.reason }}</li>{% endfor %}</ul>
+      </details>
+    {% endif %}
+    {% for n in cr.alerts %}
+      <article class="mb-alert">
+        <div class="mb-row"><b>{{ kinds[n.kind] }}</b><span>{{ n.date or _("日期未知") }}</span>
+          {% if n.in_period %}<span class="tr-ai">{{ coverage.in_period }}</span>{% endif %}
+          {% if n.stale %}<span class="err-text">{{ _("上次结果已过期") }}</span>{% endif %}
+        </div>
+        <a href="/?id={{ n.pid }}">{{ n.title }}</a>
+        <p class="small">{{ _("原文") }} · {{ n.original }}
+          {% if n.url %} · <a href="{{ n.url }}" target="_blank" rel="noopener noreferrer">{{ _("公告") }} {{ n.doi }}</a>{% endif %}
+          · <a href="{{ n.source_url }}" target="_blank" rel="noopener noreferrer">Crossref</a>
+          {% for key in n.sources %} · {{ origins[key] }}{% endfor %} · {{ _("查于") }} {{ n.checked[:10] }} UTC</p>
+      </article>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-brief.js?v={{ static_v }}"></script>{% endblock %}

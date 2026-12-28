@@ -1,0 +1,34 @@
+#medical-research { max-width:1080px; margin:0 auto; overflow-wrap:anywhere; }
+#medical-research :is(h1,h3,button,label,form) { margin:0; }
+#medical-research [hidden] { display:none; }
+#medical-research .row { flex-wrap:wrap; align-items:center; gap:8px; }
+#medical-research h2 { margin:18px 0 4px; }
+#medical-research :is(.card,form) { margin-top:14px; }
+#medical-research p { margin:8px 0; }
+#medical-research label { min-width:0; display:block; }
+#medical-research :is(input:not([type=checkbox]),textarea,select) { width:100%; margin:5px 0 12px; }
+#medical-research :is(summary,.mr-query button) { cursor:pointer; font-weight:600; }
+#medical-research #mr-plans { margin:0; width:min(340px,100%); }
+#medical-research :is(.mr-grid,.mr-heading,.mr-query) { display:grid; gap:0 15px; }
+#medical-research .mr-heading { grid-template-columns:minmax(0,1fr) 115px; }
+#medical-research .mr-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); }
+#medical-research .mr-query { grid-template-columns:180px minmax(0,1fr); align-items:center; margin:10px 0; }
+#medical-research code { white-space:pre-wrap; font-size:13px; overflow-wrap:anywhere; }
+#medical-research .mr-filters { display:flex; flex-wrap:wrap; gap:7px; margin:12px 0; }
+#medical-research .mr-filters [aria-pressed=false] { border:1px solid var(--line); color:var(--muted); background:none; }
+#medical-research .mr-filters button { font-size:13px; padding:6px 10px; }
+#medical-research :is(.mr-history,article) { border-top:1px solid var(--line); padding:14px 0; }
+#medical-research .mr-paper { display:flex; gap:10px; align-items:baseline; }
+#medical-research .mr-paper .badge { white-space:nowrap; margin-left:0; }
+#mr-included input[type=checkbox] { margin-right:5px; }
+#medical-research article details { margin-bottom:10px; }
+#medical-research article:target { border-top:2px solid var(--accent); }
+#medical-research :is(article,#mr-history) { scroll-margin-top:75px; }
+#medical-research #mr-status:not(:empty), #medical-research .mr-alert:not(:empty) { padding:10px 0; font-weight:600; }
+#mr-editor { width:min(620px,94vw); max-height:88vh; overflow:auto; border:1px solid var(--line); border-radius:14px; color:inherit; background:var(--card); padding:0 22px 20px; }
+#mr-editor::backdrop { background:rgb(15 23 42 / 36%); }
+#mr-included .row { margin-bottom:12px; }
+@media(max-width:640px) {
+  #medical-research :is(.mr-heading,.mr-query) { grid-template-columns:1fr; gap:8px; }
+  #medical-research .mr-paper { flex-direction:column; }
+}
