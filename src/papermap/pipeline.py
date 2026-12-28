@@ -1282,7 +1282,7 @@ class Pipeline:
         if pdf is None:
             return changed
         try:
-            figures.sync(reg, paper_id, pdf, revision=revision)
+            figures.sync(reg, paper_id, pdf, revision=revision, force=force)
         except Exception:  # noqa: BLE001
             log.exception("figure detection failed for paper %s", paper_id)
         try:

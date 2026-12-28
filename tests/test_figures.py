@@ -21,6 +21,43 @@ def figure_pdf(path, fill=(0.8, 0.9, 1)):
     return path
 
 
+def test_split_figure_label_needs_a_nearby_caption_in_the_same_column(tmp_path):
+    import pymupdf
+
+    pdf = tmp_path / "split.pdf"
+    with pymupdf.open() as doc:
+        p = doc.new_page()
+        p.draw_rect((60, 100, 440, 280), fill=(0.9, 0.9, 0.9))
+        p.insert_text((60, 300), "FIGURE 1", fontsize=8)
+        p.insert_text((315, 314), "Unrelated text in the other column.", fontsize=9)
+        p.insert_text((60, 314), "Kaplan-Meier survival curves.", fontsize=9)
+        p.insert_text((60, 430), "FIGURE 2", fontsize=8)
+        p.insert_text((315, 444), "Only the opposite column has text.", fontsize=9)
+        p.insert_text((60, 510), "Distant body text.", fontsize=9)
+        doc.save(pdf)
+
+    fig, = figmod.find(pdf)
+    assert fig["label"] == "FIGURE 1"
+    assert fig["legend"] == "FIGURE 1 Kaplan-Meier survival curves."
+    assert fig["page"] == 0 and 280 <= fig["rect"][3] < 300
+    assert "survival" in figmod.figure_types(fig["legend"])
+
+
+def test_stacked_figures_do_not_include_the_previous_figure(tmp_path):
+    import pymupdf
+
+    pdf = tmp_path / "stacked.pdf"
+    with pymupdf.open() as doc:
+        p = doc.new_page()
+        for n, y in [(1, 275), (2, 520)]:
+            p.draw_rect((60, y - 170, 440, y - 30))
+            p.insert_text((60, y), f"Figure {n}. Survival curves", fontsize=9)
+        doc.save(pdf)
+    first, second = figmod.find(pdf)
+    assert first["rect"][3] < 275 < second["rect"][1] < 350
+    assert second["page"] == 0 and second["rect"][3] > 490
+
+
 def test_find_and_explain(config, registry, pdfs):
     pdf = figure_pdf(pdfs["paper"].parent / "fig.pdf")
     figs = figmod.find(pdf)
@@ -81,6 +118,20 @@ def test_chat_uses_displayed_revision_and_preserves_existing_explanations(config
     pdf.write_bytes(original)
     assert client.get("/api/figures/1").json() == [first]
     assert client.get(figure_url + ".png", params=params).content == first_png.content
+
+
+def test_force_reindex_updates_cached_detections_and_keeps_explanations(config, registry, tmp_path, monkeypatch):
+    pdf = figure_pdf(tmp_path / "paper.pdf")
+    pipe, _ = make_pipeline(config, registry)
+    pipe.handle_path(pdf)
+    monkeypatch.setattr(pipe, "pdf_for", lambda _: pdf)
+    figmod.sync(registry, 1, pdf)
+    original = registry.one("SELECT id,legend FROM figures WHERE paper_id=1")
+    registry.execute("UPDATE figures SET legend='Old caption',explanation='Keep this' WHERE paper_id=1")
+    assert figmod.sync(registry, 1, pdf) == 0
+    pipe.reindex(1, force=True)
+    row = registry.one("SELECT id,legend,explanation FROM figures WHERE paper_id=1")
+    assert tuple(row) == (original["id"], original["legend"], "Keep this")
 
 
 def test_vision_content_translation():

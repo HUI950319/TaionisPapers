@@ -17,7 +17,7 @@ from .llm import LLMClient
 from .pdf_import import staged_file
 from .registry import Registry, now_iso
 
-LEGEND_RE = re.compile(r"^\s*((?:Extended Data |Supplementary )?Fig(?:ure)?\.?\s*(\d+)[a-z]?)\s*(?:\||:|\.|\s{2,}|\s[A-Z])", re.I)
+LEGEND_RE = re.compile(r"^\s*((?:Extended Data |Supplementary )?Fig(?:ure)?\.?\s*(\d+)[a-z]?)\s*(?:\||:|\.|\s{2,}|\s[A-Z]|$)", re.I)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS figures (
     id INTEGER PRIMARY KEY, paper_id INTEGER NOT NULL, label TEXT NOT NULL, page INTEGER NOT NULL,
@@ -48,6 +48,21 @@ CREATE TABLE IF NOT EXISTS figure_history (
 
 def ensure_schema(registry: Registry) -> None:
     registry.ensure_schema(SCHEMA)
+
+
+def _split_caption(page, label) -> tuple[str, float] | None:
+    # PyMuPDF sometimes puts lines from two columns in one block. Match the
+    # left edge of each line to the figure number, not the whole block.
+    flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    blocks = page.get_text("dict", flags=flags)["blocks"]
+    for block in sorted(blocks, key=lambda b: b["bbox"][1]):
+        if not 0 <= block["bbox"][1] - label[3] < 14:
+            continue
+        lines = [ln for ln in block.get("lines", []) if abs(ln["bbox"][0] - label[0]) <= 18]
+        text = " ".join("".join(s["text"] for s in ln["spans"]).strip() for ln in lines).strip()
+        if text and not LEGEND_RE.match(text) and not re.match(r"Table\s+\d", text, re.I):
+            return text, max(ln["bbox"][3] for ln in lines)
+    return None
 
 
 def find(pdf: Path) -> list[dict]:
@@ -81,6 +96,7 @@ def find(pdf: Path) -> list[dict]:
             def body_text(x) -> bool:
                 sz = page_sizes[pno].get(tuple(round(v, 1) for v in x[:4]))
                 return sz is None or sz >= body - 0.6
+            previous_bottom = 36.0
             for b in blocks:
                 text = b[4].strip()
                 m = LEGEND_RE.match(text)
@@ -93,17 +109,27 @@ def find(pdf: Path) -> list[dict]:
                 legend_top = b[1]
                 # top of the figure: bottom of the last long text block above the legend
                 above = [x for x in blocks if x[3] <= legend_top - 2 and len(x[4].strip()) > 250 and body_text(x)]
-                top = max([x[3] for x in above] + [36.0])
+                top = max([x[3] for x in above] + [previous_bottom])
                 legend = " ".join(text.split())
-                # legend continues in following blocks until the next long gap
-                for nb in blocks:
-                    if nb[1] > b[3] and nb[1] - b[3] < 14 and not LEGEND_RE.match(nb[4]):
-                        legend += " " + " ".join(nb[4].split())
+                bottom = b[3]
+                if text == m.group(1):
+                    caption = _split_caption(page, b)
+                    if not caption:
+                        continue
+                    legend += " " + caption[0]
+                    bottom = caption[1]
+                else:
+                    for nb in blocks:
+                        if 0 < nb[1] - b[3] < 14 and not LEGEND_RE.match(nb[4]):
+                            legend += " " + " ".join(nb[4].split())
+                            bottom = max(bottom, nb[3])
                 if legend_top - top >= 80:
                     rect = (24.0, top + 2, W - 24.0, legend_top - 2)
                     out.append({"label": label, "page": pno, "rect": rect, "legend": legend[:3000]})
                     seen.add(label)
-                elif pno > 0:  # legend at the top of a page: the figure is probably the previous page
+                    # A second figure on this page must not include the first figure.
+                    previous_bottom = bottom
+                elif pno > 0 and previous_bottom == 36.0:  # legend at the top, figure on the previous page
                     out.append({"label": label, "page": pno - 1, "rect": (24.0, 36.0, W - 24.0, H - 36.0), "legend": legend[:3000]})
                     seen.add(label)
     def order(f: dict) -> tuple:
@@ -203,17 +229,17 @@ FIGURE_ROWS = "SELECT f.*, s.signature AS revision FROM figures f JOIN figures_s
 STALE_FIGURE = "图表已更新，请刷新页面后重新打开。"
 
 
-def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None = None) -> int:
+def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None = None, force: bool = False) -> int:
     ensure_schema(registry)
     revision = revision or document_revision(pdf)
     state = registry.one("SELECT signature FROM figures_state WHERE paper_id=?", (paper_id,))
-    if state and state["signature"] == revision:
+    if not force and state and state["signature"] == revision:
         return 0
 
     # Older libraries stored size and mtime. Upgrade a matching index in place so
     # its figure IDs and saved explanations survive the first visit after updating.
     stat = pdf.stat()
-    if state and state["signature"] == f"{stat.st_size}:{stat.st_mtime}":
+    if not force and state and state["signature"] == f"{stat.st_size}:{stat.st_mtime}":
         sources = registry.query("SELECT sha256 FROM files WHERE paper_id=? AND size=? AND mtime=?",
                                  (paper_id, stat.st_size, stat.st_mtime))
         if not sources or any(row["sha256"] == revision for row in sources):
@@ -228,7 +254,8 @@ def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None =
     with registry.transaction() as db:
         if document_revision(pdf) != revision:
             raise ValueError(STALE_FIGURE)
-        if db.execute("SELECT 1 FROM figures_state WHERE paper_id=? AND signature=?", (paper_id, revision)).fetchone():
+        if not force and db.execute("SELECT 1 FROM figures_state WHERE paper_id=? AND signature=?",
+                                    (paper_id, revision)).fetchone():
             return 0
         # A paper can switch between PDFs. Keep its IDs and explanations tied
         # to the version that produced them, including when the reader switches back.
