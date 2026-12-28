@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} - Taionis Papers{% endblock %}
 {% block content %}
+{% from "_showjcr.html" import journal with context %}
 <div class="row" style="align-items:center;margin-bottom:6px">
   <h2 style="margin:0">{{ title }}</h2><span class="grow"></span>
   {% if not request.state.remote and 1 <= items|length <= 32 %}<a class="ghost-btn" href="/workbench?papers={{ items|map(attribute='paper.id')|join(',') }}">{{ _("交给工作台") }} ↗</a>{% endif %}
@@ -17,7 +18,7 @@
   <tr><th class="sticky">{{ _("论文") }}</th>{% for _, lbl in columns %}<th>{{ lbl }}</th>{% endfor %}</tr>
   {% for it in items %}
   <tr>
-    <td class="sticky"><a href="/?id={{ it.paper.id }}"><strong>{{ it.who }}</strong></a><br><span class="muted small">{{ it.paper.journal or '' }}</span><div class="small">{{ it.paper.title }}</div></td>
+    <td class="sticky"><a href="/?id={{ it.paper.id }}"><strong>{{ it.who }}</strong></a><br><span class="muted small">{{ it.paper.journal or '' }}</span> {{ journal(it.paper) }}<div class="small">{{ it.paper.title }}</div></td>
     {% for k, _ in columns %}<td>{% if it[k] is string %}{{ it[k] }}{% else %}<ul>{% for x in it[k] %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}</td>{% endfor %}
   </tr>
   {% endfor %}

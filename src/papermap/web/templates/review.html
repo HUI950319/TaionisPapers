@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ _("待审核 - Taionis Papers") }}{% endblock %}
 {% block content %}
+{% from "_showjcr.html" import journal with context %}
 <h2>{{ _("待审核") }}</h2>
 <div data-soft="rv-notices">{% if error %}<div class="notice">{{ error }}</div>{% endif %}
 {% if busy %}<div class="notice ok">{{ _("后台正在处理，稍后刷新页面查看结果。") }}</div>{% endif %}</div>
@@ -71,7 +72,7 @@
 </div>{% endif %}</div>
 {% for p, labels in items %}
 <div class="card review-item" data-soft="lb-{{ p.id }}">
-  <div><a href="/paper/{{ p.id }}"><strong>{{ p.title }}</strong></a> <span class="muted">{{ p.first_author or '' }} {{ p.year or '' }} · {{ p.journal or '' }}</span></div>
+  <div><a href="/paper/{{ p.id }}"><strong>{{ p.title }}</strong></a> <span class="muted">{{ p.first_author or '' }} {{ p.year or '' }} · {{ p.journal or '' }}</span> {{ journal(p) }}</div>
   <div class="labels">
   {% for l in labels|sort(attribute='confidence', reverse=true) %}
     <span class="label {{ l.status }} {{ l.axis }}" title="{{ l.reason or '' }}">
@@ -124,7 +125,7 @@
   </div>
   <p>{{ r.description }}</p>
   {% set syn = r.synonyms_json|fromjson %}{% if syn %}<p class="muted">{{ _("合并进来的叫法：") }}{{ syn|join('、') }}</p>{% endif %}
-  <ul>{% for p in papers %}<li><a href="/paper/{{ p.id }}">{{ p.first_author or '?' }} {{ p.year or '' }} · {{ p.journal or '' }}</a> <span class="muted">— {{ p.reason or '' }}</span></li>{% endfor %}</ul>
+  <ul>{% for p in papers %}<li><a href="/paper/{{ p.id }}">{{ p.first_author or '?' }} {{ p.year or '' }} · {{ p.journal or '' }}</a> {{ journal(p) }} <span class="muted">— {{ p.reason or '' }}</span></li>{% endfor %}</ul>
   <div class="pf-actions">
     <button type="button" class="pf-establish" data-pf-open>
       <span class="pf-spark">✦</span><span><b>{{ _("建立为新学科") }}</b><small>{{ _("加入知识地图，可同时生成学习手册") }}</small></span>

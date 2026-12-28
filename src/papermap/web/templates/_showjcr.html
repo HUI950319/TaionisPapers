@@ -1,21 +1,48 @@
-{% if catalog and not c.is_preprint %}
-  {% if c.metrics %}
-    {% set j = c.metrics.jcr %}
-    {% set a = c.metrics.cas %}
+{% macro badges(metrics, compact=false) -%}
+  {% set j = metrics.jcr %}
+  {% set a = metrics.cas %}
+  <span class="journal-badges">
+    {% if j %}<span class="journal-pill journal-if{% if j.band is not none %} journal-if-{{ j.band }}{% endif %}">IF {{ j.factor if j.factor is not none else '—' }}{% if not compact %} · {{ catalog.year }}{% endif %}</span>
+    {% if compact and j.quartiles %}<span class="journal-pill journal-grade-{{ j.quartiles[0][1] }}">JCR {{ j.quartiles|join('/') }}</span>
+    {% else %}{% for q in j.quartiles %}<span class="journal-pill journal-grade-{{ q[1] }}">JCR {{ q }}</span>{% endfor %}{% endif %}{% endif %}
+    {% if a and a.zone %}<span class="journal-pill journal-grade-{{ a.zone }}">{{ _("中科院") if compact else _("中科院大类") }} {{ a.zone }}{{ _("区") }}{% if not compact %} · {{ catalog.cas_year }}{% endif %}{% if a.top %} · Top{% endif %}</span>{% endif %}
+  </span>
+{%- endmacro %}
+
+{% macro journal(row, mode="compact") -%}
+{% if catalog and row and not row.is_preprint %}
+  {% set pid = row.paper_id if row.paper_id is defined else row.id %}
+  {% if journal_metrics and pid in journal_metrics %}
+    {% set metrics = journal_metrics[pid] %}
+  {% else %}
+    {% set metrics = row.metrics if row.metrics is defined else catalog.paper(row) %}
+  {% endif %}
+  {% if metrics %}
+    {% set j = metrics.jcr %}
+    {% set a = metrics.cas %}
+    {% if mode == "compact" %}
+      {{ badges(metrics, true) }}
+    {% else %}
     <details class="tr-metrics small">
       <summary>
-        {% if j %}<span class="badge soft">IF {{ j.factor if j.factor is not none else '—' }} · {{ catalog.year }}</span>
-        {% if j.quartiles %}<span class="badge soft">JCR {{ j.quartiles|join(' / ') }}</span>{% endif %}{% endif %}
-        {% if a and a.zone %}<span class="badge soft">{{ _("中科院大类") }} {{ a.zone }}{{ _("区") }} · {{ catalog.cas_year }}{% if a.top %} · Top{% endif %}</span>{% endif %}
+        {{ badges(metrics) }}
         <span class="muted">ShowJCR</span>
       </summary>
-      <div class="muted">{{ (j or a).name }} · {{ _("按 ISSN 匹配") if c.metrics.by_issn else _("按唯一刊名匹配") }}{% if (j or a).ids %} · {{ (j or a).ids }}{% endif %}</div>
+      <div class="muted">{{ (j or a).name }} · {{ _("按 ISSN 匹配") if metrics.by_issn else _("按唯一刊名匹配") }}{% if (j or a).ids %} · {{ (j or a).ids }}{% endif %}</div>
+      {% if mode == "paper" %}
+        {% set history = catalog.factors(metrics) %}
+        {% if history %}<div class="journal-history"><b>{{ _("历年 IF") }}</b>
+          {% for year, factor in history %}<span>{{ year }} · <b>{{ factor }}</b></span>{% endfor %}
+        </div>{% endif %}
+      {% endif %}
       {% if j %}{% for category, quartile, rank in j.categories %}
       <div>{{ category }} · {{ quartile or '—' }}{% if rank %} · {{ rank }}{% endif %}</div>
       {% endfor %}{% endif %}
       {% if a %}<div>{{ _("中科院大类") }} · {{ a.area or '—' }}{% if a.zone %} · {{ a.zone }}{{ _("区") }}{% endif %}</div>{% endif %}
     </details>
-  {% elif c.journal %}
+    {% endif %}
+  {% elif row.journal and mode != "compact" %}
     <span class="muted small">ShowJCR · {{ _("未匹配到唯一期刊") }}</span>
   {% endif %}
 {% endif %}
+{%- endmacro %}

@@ -524,7 +524,7 @@ def low_scores(registry, config, lens_id, threshold, preview=None):
 
 
 def shortlist(registry: Registry, views: list[dict], *, minimum=SHORTLIST_MIN, origin="", offset=0,
-              include_read=False, journal_ids=None) -> tuple[list[dict], bool]:
+              include_read=False, journal_ids=None, journal_order=False) -> tuple[list[dict], bool]:
     """One small page of existing, current judgments. Never start a scoring run.
 
     A paper in multiple views gets one position and the reason from its winning
@@ -547,6 +547,11 @@ def shortlist(registry: Registry, views: list[dict], *, minimum=SHORTLIST_MIN, o
     # lenses outside the indexed lookup. Match the partial index predicate
     # even when the user requests a higher cutoff. Break equal ratings by id.
     cap = min(offset + SHORTLIST_SIZE + 1, 2**63 - 1)
+    journal_join, position = "", "0"
+    if journal_order and journal_ids is not None:
+        # Score decides eligibility and the winning lens. Journal order applies before the page limit.
+        cap = -1
+        journal_join, position = "JOIN json_each(:journal_ids) j ON j.value=pool.cid", "j.key"
     ranked = registry.query(f"""
         WITH views AS (SELECT CAST(key AS INTEGER) AS lid, value AS sig FROM json_each(:views)),
         pool AS (
@@ -560,12 +565,12 @@ def shortlist(registry: Registry, views: list[dict], *, minimum=SHORTLIST_MIN, o
               ORDER BY a.score DESC,c.pub_date DESC,c.score DESC,c.id DESC LIMIT :cap
           )
         ), page AS (
-          SELECT cid,lid,rating,pub_date,score FROM pool WHERE choice=1
-          ORDER BY rating DESC, pub_date DESC, score DESC, cid DESC LIMIT :n OFFSET :offset
+          SELECT cid,lid,rating,pub_date,score,{position} AS journal_position FROM pool {journal_join} WHERE choice=1
+          ORDER BY journal_position, rating DESC, pub_date DESC, score DESC, cid DESC LIMIT :n OFFSET :offset
         )
         SELECT p.cid,p.lid,p.rating,s.reason,s.matched FROM page p
         JOIN track_lens_scores s ON s.candidate_id=p.cid AND s.lens_id=p.lid
-        ORDER BY p.rating DESC,p.pub_date DESC,p.score DESC,p.cid DESC
+        ORDER BY p.journal_position,p.rating DESC,p.pub_date DESC,p.score DESC,p.cid DESC
         """, {"views": json.dumps(signatures), "seen": json.dumps(list(seen)) if exclude else "[]",
               "journal_ids": journal_ids,
               "minimum": max(SHORTLIST_MIN, minimum), "n": SHORTLIST_SIZE + 1, "offset": offset, "cap": cap})

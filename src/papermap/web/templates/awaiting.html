@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ _("补 PDF - Taionis Papers") }}{% endblock %}
 {% block content %}
+{% from "_showjcr.html" import journal with context %}
 {% set total = groups.free|length + groups.other|length %}
 <div class="awq" id="awq">
 <h1>{{ _("补 PDF") }} <span class="muted" data-awq-left>{{ total }}</span></h1>
@@ -26,7 +27,7 @@
     <li class="awq-row" data-paper="{{ r.id }}">
       <div class="awq-main"><a href="/?id={{ r.id }}">{{ r.title_tr or r.title or _("（无题目）") }}</a>
         {% if r.title_tr %}<small lang="en">{{ r.title }}</small>{% endif %}
-        <small>{% set who = ((r.first_author or '') ~ ' ' ~ (r.year or ''))|trim %}{{ [who, r.journal or '']|select|join(' · ') }}{% if r.ai is not none %} · AI {{ "%.0f"|format(r.ai) }}{% endif %}{% if r.trial %} · {{ _("试读区") }}{% endif %}</small>
+        <small>{% set who = ((r.first_author or '') ~ ' ' ~ (r.year or ''))|trim %}{{ [who, r.journal or '']|select|join(' · ') }}{% if r.ai is not none %} · AI {{ "%.0f"|format(r.ai) }}{% endif %}{% if r.trial %} · {{ _("试读区") }}{% endif %}</small> {{ journal(r) }}
         <small class="awq-state" role="status"></small></div>
       <div class="awq-acts">
         <a class="ghost-btn" data-awq-open target="_blank" rel="noopener" href="{{ r.landing or 'https://scholar.google.com/scholar?q=' ~ ((r.title or '')|urlencode) }}">{{ _("去下载") }} ↗</a>

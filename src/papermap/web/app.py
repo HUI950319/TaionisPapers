@@ -39,7 +39,8 @@ from ..llm import check_connection, list_chatgpt_model_options, list_models
 from ..pipeline import NeedsConfirm, Pipeline
 from ..registry import Registry, now_iso
 from .card_view import cardify, notes_written
-from .. import appupdate, pdf_tasks, perfmon, remote_web
+from .. import appupdate, pdf_tasks, perfmon, remote_web, showjcr
+from . import journal_filters
 from .paper_list import recent_cutoff, PAGE_SIZE, completed_ids, library_page
 from .. import purposes as _purposes
 from .. import figspec, mathlite, screening
@@ -291,6 +292,11 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         is_subscription = config.effective_llm().get("billing") == "subscription"
         from ..themes import normalize as _theme
 
+        if name in {"awaiting.html", "citations.html", "compare.html", "project.html", "resources.html",
+                    "review.html", "search.html", "trial_tidy.html", "reader.html"} and not request.state.remote:
+            ctx["catalog"] = showjcr.load(config)
+            if ctx["catalog"]:
+                ctx["journal_metrics"] = journal_filters.page_metrics(name, ctx, registry, ctx["catalog"])
         monthly_cost = registry.month_cost()
         if name in ("index.html", "study.html") and not request.state.remote:
             ctx["reading_resume"] = (getattr(app.state, "reading_resume", None)
@@ -475,11 +481,12 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
 
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request, status: str = "", q: str = "", c: str = "", id: int | None = None):
-        page = library_page(registry, q, status, c, focus=id)
+        journals, ids = journal_filters.options(request, config, registry, library=True)
+        page = library_page(registry, q, status, c, focus=id, journal_ids=ids, catalog=journals["catalog"])
         papers = page["papers"]
         bulk = pipeline.estimate() if pipeline.hold and pipeline.pending_count() else None
         selected = id if id is not None else (papers[0]["id"] if papers else None)
-        return render(request, "index.html", **page, workspace_key=workspace_key,
+        return render(request, "index.html", **page, **journals, workspace_key=workspace_key,
                       q=q, c=c, bulk=bulk, pending_n=pipeline.pending_count(), selected=selected,
                       recent_reading=reading_progress.recent(registry) if not c else [],
                       plugin_exports=[{"id": key, "name": item["name"], "extension": item.get("extension", "md")}
@@ -502,17 +509,20 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         if (sum(v is not None for v in (before, after, start)) > 1
                 or (start is not None and not 0 <= start < 2**63)):
             raise HTTPException(400)
+        journals, ids = journal_filters.options(request, config, registry, library=True)
         page = library_page(registry, q, status, c, before=before, after=after, focus=focus, start=start,
+                            journal_ids=ids, catalog=journals["catalog"],
                             size=max(PAGE_SIZE, min(size, 2**63 - 2)))
-        return templates.TemplateResponse(request, "_paper_list.html", {**page, "selected": selected, "partial": True})
+        return templates.TemplateResponse(request, "_paper_list.html", {**page, **journals, "selected": selected, "partial": True})
 
     @app.get("/papers/selection")
-    def papers_selection(first: int, last: int, status: str = "", q: str = "", c: str = ""):
+    def papers_selection(request: Request, first: int, last: int, status: str = "", q: str = "", c: str = ""):
         from .paper_list import selected_range
 
         if not (0 < first < 2**63 and 0 < last < 2**63):
             raise HTTPException(400)
-        return selected_range(registry, q, status, c, first, last)
+        _, ids = journal_filters.options(request, config, registry, library=True)
+        return selected_range(registry, q, status, c, first, last, journal_ids=ids)
 
     @app.get("/api/activity")
     def activity_snapshot(details: bool = False):
@@ -550,6 +560,7 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         ctx = paper_panel_ctx(paper_id, lazy_reading=compact)
         if ctx is None:
             raise HTTPException(404)
+        ctx["catalog"] = None if request.state.remote else showjcr.load(config)
         return templates.TemplateResponse(request, "_paper_panel.html", {**ctx, "csrf": csrf_token})
 
     @app.get("/paper/{paper_id}/reading-tab/{tab}", response_class=HTMLResponse)
@@ -1394,11 +1405,16 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
                       fetched=fetched, papers=done, selected=paper)
 
     @app.get("/api/citations/{paper_id}/citing")
-    async def citations_citing(paper_id: int):
+    async def citations_citing(request: Request, paper_id: int):
         from .. import citations as ci
 
         try:
-            return {"ok": True, "works": await run_in_threadpool(ci.citing_works, registry, pipeline.metadata, paper_id)}
+            works = await run_in_threadpool(ci.citing_works, registry, pipeline.metadata, paper_id)
+            if works and not request.state.remote and (catalog := showjcr.load(config)):
+                badges = templates.env.get_template("_showjcr.html").make_module({"catalog": catalog}).journal
+                for work in works:
+                    work["journal_html"] = str(badges(work)).strip()
+            return {"ok": True, "works": works}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"{type(exc).__name__}: {str(exc)[:200]}"}
 

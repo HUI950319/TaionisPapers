@@ -1,7 +1,8 @@
-"""Optional, read-only journal metrics for literature tracking. No network or data exports."""
+"""Optional, read-only journal metrics for library papers and literature tracking. No network or data exports."""
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from contextlib import closing
@@ -21,7 +22,17 @@ def issns(*values) -> str:
 
 
 def _title(name):
-    return " ".join((name or "").casefold().split())
+    return " ".join(str(name or "").casefold().split())
+
+
+def _factor(value):
+    if value == "<0.1":
+        return 0  # Only the lower bound is guaranteed.
+    try:
+        value = float(value)
+    except (ValueError, TypeError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 def _index(index, record):
@@ -40,6 +51,21 @@ def _match(index, ids, title):
     return None
 
 
+# Avoid bringing long abstracts and reference lists into journal filters and list views.
+PAPER_META = """CASE WHEN json_valid(meta_json) THEN
+        json_object('journal',json_extract(meta_json,'$.journal'),'type',json_extract(meta_json,'$.type'),
+                    'journal_issns',json_extract(meta_json,'$.journal_issns'),'issn',json_extract(meta_json,'$.issn'),
+                    'ISSN',json_extract(meta_json,'$.ISSN'),'eissn',json_extract(meta_json,'$.eissn'))
+        END AS meta_json"""
+
+
+def paper_rows(registry, ids=None):
+    sql = f"SELECT id, journal, {PAPER_META} FROM papers"
+    if ids is None:
+        return registry.query(sql + " ORDER BY id DESC")
+    return registry.query(sql + " WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)) if ids else []
+
+
 class Catalog:
     """Index the most recent separate-category JCR and CAS tables once per database revision."""
 
@@ -47,6 +73,19 @@ class Catalog:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.year = max(int(t[-4:]) for t in tables if re.fullmatch(r"JCR20[0-9]{2}", t))
         self.cas_year = max((int(t[-4:]) for t in tables if re.fullmatch(r"FQBJCR20[0-9]{2}", t)), default=None)
+        self.history = {}
+        for table in sorted(tables):
+            if not re.fullmatch(r"JCR20[0-9]{2}", table) or int(table[-4:]) >= self.year:
+                continue
+            year = int(table[-4:])
+            rows = db.execute(f"SELECT * FROM {table}")
+            if not {"Journal", "ISSN", f"IF({year})"} <= {col[0] for col in rows.description}:
+                continue
+            index = self.history[year] = {}
+            for row in rows:
+                data = {key.lower(): row[key] for key in row.keys()}
+                _index(index, {"name": row["Journal"], "ids": issns(row["ISSN"], data.get("eissn")),
+                               "factor": row[f"IF({year})"]})
         self.jcr, self.cas = {}, {}
         rows = db.execute(f"SELECT * FROM JCR{self.year}")
         columns = {column[0] for column in rows.description}
@@ -63,8 +102,10 @@ class Catalog:
                 rank = row[f"IF Rank({self.year})_{n}"]
                 categories.append((name, q if q in ("Q1", "Q2", "Q3", "Q4") else "", rank or ""))
             factor = row[f"IF({self.year})"]
+            number = _factor(factor)
             _index(self.jcr, {"name": row["Journal"], "ids": issns(row["ISSN"], row["EISSN"]),
-                              "factor": None if factor in ("", "N/A") else factor,
+                              "factor": factor if number is not None else None, "value": number,
+                              "band": sum(number >= cutoff for cutoff in (3, 5, 10)) if number is not None else None,
                               "categories": categories, "quartiles": sorted({q for _, q, _ in categories if q})})
         if self.cas_year:
             for row in db.execute(f"SELECT * FROM FQBJCR{self.cas_year}"):
@@ -85,31 +126,66 @@ class Catalog:
             return None
         return {"jcr": jcr, "cas": cas, "by_issn": bool(ids)}
 
+    def factors(self, metrics):
+        """Historical IF only. Legacy multi-category rows do not attribute a quartile to each field."""
+        journal = metrics["jcr"] or metrics["cas"]
+        values = []
+        for year, index in self.history.items():
+            previous = _match(index, journal["ids"], journal["name"])
+            if previous and _factor(previous["factor"]) is not None:
+                values.append((year, previous["factor"]))
+        if metrics["jcr"] and journal["factor"] is not None:
+            values.append((self.year, journal["factor"]))
+        return values
+
+    def paper(self, row):
+        """Also accepts partial bibliographic rows, such as search results."""
+        data = dict(row)
+        meta = data.get("meta_json") or {}
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        title = data.get("journal") or meta.get("journal") or ""
+        ids = issns(data.get("journal_issns"))
+        if not meta.get("journal") or _title(title) == _title(meta["journal"]):
+            ids = issns(ids, meta.get("journal_issns"), meta.get("issn"), meta.get("ISSN"), meta.get("eissn"))
+        preprint = data.get("is_preprint") or meta.get("type") in ("posted-content", "preprint")
+        return self.lookup({"journal": title, "journal_issns": ids, "is_preprint": preprint})
+
     def annotate(self, items):
         for item in items:
             item["metrics"] = self.lookup(item)
 
-    def eligible(self, registry, quartile, zone, minimum):
-        """Filter before ranking and pagination. Never load candidate titles or abstracts."""
-        selected = []
-        rows = registry.query("SELECT id, journal, journal_issns, is_preprint FROM track_candidates WHERE is_preprint=0")
+    def eligible(self, registry, quartile, zone, minimum, *, order="", library=False):
+        """Return matching IDs before paging. Break ties by newest ID and always put missing metrics last."""
+        if library:
+            rows = paper_rows(registry)
+        else:
+            rows = registry.query("SELECT id,journal,journal_issns,is_preprint FROM track_candidates ORDER BY id DESC")
+        selected, missing = [], []
+        metric, _, direction = order.partition("_")
         for row in rows:
-            metrics = self.lookup(row)
-            if not metrics:
+            metrics = (self.paper(row) if library else self.lookup(row)) or {}
+            jcr, cas = metrics.get("jcr") or {}, metrics.get("cas") or {}
+            quartiles = jcr.get("quartiles") or []
+            if quartile and quartile not in quartiles:
                 continue
-            jcr, cas = metrics["jcr"], metrics["cas"]
-            if quartile and (not jcr or quartile not in jcr["quartiles"]):
+            if zone and cas.get("zone") != zone:
                 continue
-            if zone and (not cas or cas["zone"] != zone):
+            factor = jcr.get("value")
+            if minimum is not None and (factor is None or factor < minimum):
                 continue
-            if minimum is not None:
-                factor = jcr and jcr["factor"]
-                if factor == "<0.1":
-                    factor = 0  # only the lower bound is guaranteed
-                if not isinstance(factor, (float, int)) or factor < minimum:
-                    continue
-            selected.append(row["id"])
-        return json.dumps(selected)
+            value = {"if": factor, "jcr": quartiles[0] if quartiles else None, "cas": cas.get("zone") or None}.get(metric)
+            if value is None:
+                missing.append(row["id"])
+            else:
+                selected.append((row["id"], value))
+        selected.sort(key=lambda pair: pair[1], reverse=direction == "desc")
+        return json.dumps([key for key, _ in selected] + missing)
 
 
 @lru_cache(maxsize=1)

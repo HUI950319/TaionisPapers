@@ -1,6 +1,6 @@
 {% extends ("bare.html" if embed else "base.html") %}
 {% block title %}{{ p.title }} {{ _("- 阅读") }}{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/evidence.css?v={{ static_v }}">
+{% block head %}{% if embed and catalog %}<link rel="stylesheet" href="/static/showjcr.css?v={{ static_v }}">{% endif %}<link rel="stylesheet" href="/static/evidence.css?v={{ static_v }}">
 <script>
   // One version of the PDF (?pv=file id) for every reader request on this page.
   (function () {
@@ -70,6 +70,11 @@
       <button type="button" class="icon-btn" id="zoom_in" title="{{ _("放大 (⌘+)") }}">＋</button>
       <button type="button" class="ghost-btn" id="zoom_fit" title="{{ _("适合宽度") }}">{{ _("适合宽度") }}</button>
     </div>
+    {% if catalog %}
+    {% from "_showjcr.html" import journal with context %}
+    {% set reader_badges %}{{ journal(p) }}{% endset %}
+    {% if reader_badges|trim %}<div class="reader-journal"><span>{{ p.journal or '' }}</span>{{ reader_badges }}</div>{% endif %}
+    {% endif %}
     <div class="reader-evidence-notice" id="evidence_location" hidden>
       <span role="status" id="evidence_location_text"></span>
       <a href="/evidence" id="evidence_location_back">{{ _("返回证据笔记") }}</a>

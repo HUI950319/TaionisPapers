@@ -182,7 +182,8 @@ def save(pipeline, paper_id: int, new: dict) -> dict:
         elif f == "journal":
             cols["journal"] = v or None
             meta["journal"] = v
-            meta.pop("journal_abbrev", None)
+            for key in ("journal_abbrev", "journal_issns", "issn", "ISSN", "eissn"):
+                meta.pop(key, None)
         elif f == "doi":
             cols["doi"] = v or None
             meta["doi"] = v or None

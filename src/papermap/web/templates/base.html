@@ -33,7 +33,7 @@ try {
   }
 } catch {}
 </script>{% endif %}
-<link rel="icon" href="/static/icon.png?v={{ static_v }}"><link rel="stylesheet" href="/static/style.css?v={{ static_v }}"><link rel="stylesheet" href="/static/themes.css?v={{ static_v }}">{% block head %}{% endblock %}{% if not request.state.remote %}<link rel="stylesheet" href="/static/desktop.css?v={{ static_v }}"><link rel="stylesheet" href="/static/workspace.css?v={{ static_v }}">{% else %}<link rel="stylesheet" href="/static/paired-touch.css?v={{ static_v }}"><script src="/static/paired-theme.js?v={{ static_v }}"></script>{% endif %}</head>
+<link rel="icon" href="/static/icon.png?v={{ static_v }}"><link rel="stylesheet" href="/static/style.css?v={{ static_v }}"><link rel="stylesheet" href="/static/themes.css?v={{ static_v }}">{% block head %}{% endblock %}{% if catalog %}<link rel="stylesheet" href="/static/showjcr.css?v={{ static_v }}">{% endif %}{% if not request.state.remote %}<link rel="stylesheet" href="/static/desktop.css?v={{ static_v }}"><link rel="stylesheet" href="/static/workspace.css?v={{ static_v }}">{% else %}<link rel="stylesheet" href="/static/paired-touch.css?v={{ static_v }}"><script src="/static/paired-theme.js?v={{ static_v }}"></script>{% endif %}</head>
 <body class="app{{ ' remote-touch' if request.state.remote }}" data-csrf="{{ csrf }}">
 <a class="skip-link" href="#main_content">{{ _("跳到内容") }}</a>
 {% if settings_groups is defined %}

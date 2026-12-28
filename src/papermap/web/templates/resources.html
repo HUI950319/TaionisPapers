@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ _("数据资源 - Taionis Papers") }}{% endblock %}
 {% block content %}
+{% from "_showjcr.html" import journal with context %}
 <h2>{{ _("数据资源") }}</h2>
 <p class="muted">{{ _("从论文全文里自动找出的数据库登录号和代码仓库（GEO、SRA、EGA、ArrayExpress、CNGB、GSA、dbGaP、PRIDE、Zenodo、GitHub、TCGA 等）。「本研究产生 / 引用的公开数据」是根据所在句子推断的，以原文为准；点页码可以跳到原文核对。") }}</p>
 {% macro qs(over) -%}
@@ -68,7 +69,7 @@
   <tr><th>{{ _("论文") }}</th><th>{{ _("题目") }}</th><th>{{ _("来源") }}</th><th>{{ _("登录号 / 链接") }}</th><th>{{ _("用途") }}</th><th>{{ _("上下文") }}</th></tr>
   {% for r in items %}
   <tr>
-    <td><a href="/?id={{ r.paper_id }}">{{ r.first_author or '?' }} {{ r.year or '' }}</a><br><span class="muted small">{{ r.journal or '' }}</span></td>
+    <td><a href="/?id={{ r.paper_id }}">{{ r.first_author or '?' }} {{ r.year or '' }}</a><br><span class="muted small">{{ r.journal or '' }}</span> {{ journal(r) }}</td>
     <td class="res-title"><a href="/?id={{ r.paper_id }}" title="{{ r.title }}">{{ r.title or '' }}</a></td>
     <td class="small">{{ r.label }}</td>
     <td><a target="_blank" rel="noopener" href="{{ r.url }}"><code>{{ r.accession }}</code></a></td>

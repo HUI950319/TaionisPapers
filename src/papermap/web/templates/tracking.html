@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_showjcr.html" import journal with context %}
 {% import "_candidate_translation.html" as translation with context %}
 {% block title %}{{ _("新文献 - Taionis Papers") }}{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/tracking-network.css?v={{ static_v }}">{% endblock %}
@@ -69,23 +70,7 @@
     {% if include_read %}<input type="hidden" name="read" value="1">{% endif %}
     {% if show_all %}<input type="hidden" name="all" value="1">{% endif %}
     <div class="tr-journal-heading"><b>ShowJCR</b><small>{{ _("期刊筛选") }}</small></div>
-    <label>{{ _("最低 IF") }} · {{ catalog.year }}
-      <input type="number" name="min_if" min="0" step="any" value="{{ journal_filters.get('min_if','') }}" placeholder="{{ _('不限') }}">
-    </label>
-    <label>{{ _("JCR（任一学科）") }}
-      <select name="jcr">
-        <option value="">{{ _("不限") }}</option>
-        {% for q in ('Q1','Q2','Q3','Q4') %}<option value="{{ q }}" {{ 'selected' if journal_filters.get('jcr') == q }}>{{ q }}</option>{% endfor %}
-      </select>
-    </label>
-    {% if catalog.cas_year %}
-    <label>{{ _("中科院大类") }} · {{ catalog.cas_year }}
-      <select name="cas">
-        <option value="">{{ _("不限") }}</option>
-        {% for z in ('1','2','3','4') %}<option value="{{ z }}" {{ 'selected' if journal_filters.get('cas') == z }}>{{ z }}{{ _("区") }}</option>{% endfor %}
-      </select>
-    </label>
-    {% endif %}
+    {% include "_journal_controls.html" %}
     <button type="submit" class="secondary">{{ _("筛选") }}</button>
     {% if journal_filters %}<a class="small" href="{{ base_journal_url }}">{{ _("清除期刊筛选") }}</a>{% endif %}
   </form>
@@ -104,7 +89,7 @@
 
   {% if focused %}
     <div class="tr-brief small">
-      <span>{{ _("每组最多 {n} 篇，按已有 AI 评分排序。未打分的论文仍在「新的」里。", n=page_size) }}</span>
+      <span>{{ _("按所选期刊指标排序，保留已有评分门槛。") if journal_filters.get("journal_sort") else _("每组最多 {n} 篇，按已有 AI 评分排序。未打分的论文仍在「新的」里。", n=page_size) }}</span>
       <a href="{{ focus_url }}{{ score_filter }}{{ '' if include_read else '&read=1' }}" data-tr-show-read>{{ _("隐藏已读") if include_read else _("显示已读") }}</a>
     </div>
   {% elif status == 'new' and folded and not offset %}<p class="tr-folded small">
@@ -127,7 +112,7 @@
     <h3 class="tr-title">{% if c.landing %}<a href="{{ c.landing }}" target="_blank" rel="noopener">{{ c.title }}</a>{% else %}{{ c.title }}{% endif %}</h3>
     {{ translation.title(c) }}
     <p class="muted small">{{ c.authors[:4]|join(', ') }}{% if c.authors|length > 4 %} {{ _("等") }}{% endif %}{% if c.journal %}{% if c.authors %} · {% endif %}<em>{{ c.journal }}</em>{% endif %}{% if c.doi %}{% if c.journal or c.authors %} · {% endif %}{{ c.doi }}{% endif %}</p>
-    {% include "_showjcr.html" %}
+    {{ journal(c, "candidate") }}
     {% if focused %}
     <p class="tr-why"><b>{{ _("入选理由") }}</b> {{ c.ai.reason }}{% if c.ai.matched %} <span class="muted">· {{ _("对应问题：") }}{{ c.ai.matched }}</span>{% endif %}</p>
     <div class="tr-evidence">

@@ -75,7 +75,9 @@ def mark(db, project, token, seen):
 
 # Project views include only matches to that project's papers, explicitly linked
 # fields and open questions. Filtering is applied even to counts and chart points.
-def _window(project, clock):
+def _window(project, clock, journals=False):
+    join = "JOIN json_each(:journal_ids) j ON c.id=j.value" if journals else ""
+    position = "j.key" if journals else "0"
     stamp = "c.created_at" if clock == "found" else "c.pub_date"
     scope = f"""
     project_refs AS (SELECT openalex_id FROM papers WHERE id IN ({projects.SCOPE}) AND openalex_id IS NOT NULL),
@@ -92,9 +94,9 @@ def _window(project, clock):
         WHERE g.status='open' AND q.status='active' AND (:pid=0 OR q.id IN
         (SELECT CAST(ref AS INTEGER) FROM project_links WHERE project_id=:pid AND kind='question'))
     ), recent AS (
-        SELECT c.id,substr({stamp},1,10) AS day,
+        SELECT c.id,{position} AS journal_position,substr({stamp},1,10) AS day,
           CAST((julianday(:today)-julianday(substr({stamp},1,10)))/:days AS INTEGER) AS bucket
-        FROM track_candidates c
+        FROM track_candidates c {join}
         WHERE {stamp}>=:first AND {stamp}<:tomorrow AND date(substr({stamp},1,10),'+0 days')=substr({stamp},1,10)
         {attached}
     ) """
@@ -152,7 +154,8 @@ def _alerts(db, pid):
         yield {**dict(r), "url": url, "token": _token(kind, r["id"], r["stamp"])}
 
 
-def brief(db, *, pid=0, days=7, clock="found", watch=0, include_read=False, today=None):
+def brief(db, *, pid=0, days=7, clock="found", watch=0, include_read=False, today=None,
+          journal_ids=None, journal_order=False):
     ensure_schema(db)
     _check(db, pid)
     if days not in INTERVALS or clock not in ("found", "published") or type(watch) is not int or not 0 <= watch < 2**63:
@@ -162,7 +165,9 @@ def brief(db, *, pid=0, days=7, clock="found", watch=0, include_read=False, toda
               "first": (today-timedelta(days=days*WINDOWS-1)).isoformat(),
               "previous": (today-timedelta(days=days*2-1)).isoformat(),
               "current": (today-timedelta(days=days-1)).isoformat(), "pid": pid, "days": days, "watch": watch}
-    sql = _window(pid, clock)
+    sql = _window(pid, clock, journal_ids is not None)
+    params["journal_ids"] = journal_ids
+    order = "journal_position," if journal_order else ""
     topics = _bins(db, sql, params, watch)
     if watch and not any(t["id"] == watch for t in topics):
         raise ValueError("操作失败")
@@ -181,7 +186,7 @@ def brief(db, *, pid=0, days=7, clock="found", watch=0, include_read=False, toda
     refs = """(SELECT count(*) FROM json_each(c.lib_refs_json) WHERE value IN
                (SELECT openalex_id FROM project_refs))""" if pid else "json_array_length(c.lib_refs_json)"
     rows = db.query(sql + f""", factors AS (
-        SELECT c.id,c.title,c.journal,c.is_preprint,c.pub_date,c.created_at,r.day,
+        SELECT c.id,c.title,c.journal,c.is_preprint,c.pub_date,c.created_at,r.day,r.journal_position,
             {refs} AS refs,
             (SELECT count(*) FROM json_each(c.gaps_json) WHERE value IN (SELECT id FROM open_gaps)) AS gaps,
             (SELECT count(DISTINCT h.watch_id) FROM track_hits h JOIN track_watches w ON h.watch_id=w.id
@@ -191,7 +196,8 @@ def brief(db, *, pid=0, days=7, clock="found", watch=0, include_read=False, toda
         FROM {table} r JOIN track_candidates c ON r.id=c.id
         WHERE r.bucket=0 AND c.status IN ('new','later','wanted'))
         SELECT *, (min(refs,5)*3+gaps*4+authors*5+min(fields,4)) AS priority FROM factors
-        ORDER BY priority DESC,day DESC,id DESC LIMIT 200""", params)
+        ORDER BY {order}priority DESC,day DESC,id DESC LIMIT 200""", params)
+    params.pop("journal_ids")
     candidates = []
     for r in rows:
         token = paper_token(r)

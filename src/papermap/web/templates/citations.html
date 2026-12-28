@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ _("引用 - Taionis Papers") }}{% endblock %}
 {% block content %}
+{% from "_showjcr.html" import journal with context %}
 <h2>{{ _("引用网络") }}</h2>
 <p class="muted">{{ _("数据来自 OpenAlex（免费），已获取") }} {{ fetched }} {{ _("篇论文的参考文献，每 30 天在后台自动更新。") }}<button type="button" class="ghost-btn" id="cit_refresh">{{ _("立即更新") }}</button></p>
 
@@ -17,7 +18,7 @@
     {% for m in missing %}
     <tr data-oid="{{ m.ref_id }}">
       <td><strong>{{ m.n }}</strong> {{ _("篇") }}<br><span class="muted small">{{ _("全球被引") }} {{ m.cited_by_count or 0 }}</span></td>
-      <td>{{ m.title or m.ref_id }}<br><span class="muted small">{{ m.first_author or '' }} {{ m.year or '' }} · {{ m.journal or '' }}</span>
+      <td>{{ m.title or m.ref_id }}<br><span class="muted small">{{ m.first_author or '' }} {{ m.year or '' }} · {{ m.journal or '' }}</span> {{ journal(m) }}
         {% if m.doi %}<br><a target="_blank" rel="noopener" href="https://doi.org/{{ m.doi }}">{{ m.doi }}</a>{% endif %}</td>
       <td class="small">{% for pid in m.citing %}<a href="/?id={{ pid }}">{{ titles.get(pid, '#' ~ pid) }}</a>{{ '、' if not loop.last }}{% endfor %}</td>
       <td><button type="button" class="ghost-btn" data-dismiss="{{ m.ref_id }}" title="{{ _("以后不再提醒这篇") }}">{{ _("忽略") }}</button></td>
@@ -56,7 +57,7 @@
     out.innerHTML = `<p class="job-line"><span class="spinner"></span>${t("正在查询 OpenAlex…")}</p>`;
     const j = await (await fetch(`/api/citations/${document.getElementById("cit_paper").value}/citing`)).json();
     if (!j.ok) { out.innerHTML = `<p class="err-text">${esc(j.message)}</p>`; return; }
-    out.innerHTML = j.works.length ? `<ul class="cit-list">` + j.works.map(w => `<li>${w.in_library ? `<a href="/?id=${w.in_library}">✓ 已在库中</a> · ` : ""}${esc(w.title)}<br><span class="muted small">${esc(w.first_author)} ${w.year || ""} · ${esc(w.journal)}${w.doi ? ` · <a target="_blank" rel="noopener" href="https://doi.org/${esc(w.doi)}">${esc(w.doi)}</a>` : ""}</span></li>`).join("") + `</ul>`
+    out.innerHTML = j.works.length ? `<ul class="cit-list">` + j.works.map(w => `<li>${w.in_library ? `<a href="/?id=${w.in_library}">✓ 已在库中</a> · ` : ""}${esc(w.title)}<br><span class="muted small">${esc(w.first_author)} ${w.year || ""} · ${esc(w.journal)}${w.doi ? ` · <a target="_blank" rel="noopener" href="https://doi.org/${esc(w.doi)}">${esc(w.doi)}</a>` : ""}</span> ${w.journal_html || ""}</li>`).join("") + `</ul>`
       : `<p class="muted">${t("OpenAlex 里还没有引用这篇的文章（新发表的论文通常需要几个月）。")}</p>`;
   });
 })();

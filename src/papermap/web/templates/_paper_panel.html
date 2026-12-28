@@ -31,6 +31,8 @@
       {% if p.doi %} · <a target="_blank" rel="noopener" href="https://doi.org/{{ p.doi }}">{{ p.doi }}</a>{% elif p.doi_candidate %} · <span class="warn-text">{{ _("候选 DOI") }} {{ p.doi_candidate }}</span>{% endif %}
       {% if p.status != 'done' %} · <span class="st {{ p.status }}">{{ names.get(p.status, p.status) }}</span>{% endif %}
     </p>
+    {% from "_showjcr.html" import journal with context %}
+    {{ journal(p, "paper") }}
     {% if p.status_detail and p.status not in ('done', 'awaiting_pdf') %}<p class="muted small">{{ p.status_detail }}</p>{% endif %}
     {% for j in active_jobs %}<p class="job-line"><span class="spinner"></span>{{ _("正在") }}{{ jobnames.get(j.kind, j.kind) }}{% if j.total %}（{{ j.progress }}/{{ j.total }}）{% else %}…{% endif %}<span class="muted small">{{ _("可以继续做别的，完成后会自动出现在右边的标签里") }}</span></p>{% endfor %}
     {% for j in failed_jobs %}<p class="job-line err-text small">{{ jobnames.get(j.kind, j.kind) }}{{ _("失败：") }}{{ j.message }}</p>{% endfor %}

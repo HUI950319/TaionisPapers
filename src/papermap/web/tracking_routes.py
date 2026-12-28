@@ -1,17 +1,16 @@
 """New-literature page: candidates with their reasons, watches, sources (stage 7 task 6)."""
 from __future__ import annotations
 
-import math
 import secrets
 import threading
-from urllib.parse import urlencode
 
 import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from .. import chat, i18n, screening, showjcr, signals, source_health, tracking, tracking_recovery, tracking_translate, trial
+from .. import chat, i18n, screening, signals, source_health, tracking, tracking_recovery, tracking_translate, trial
 from ..metadata import MetadataUnavailable
+from . import journal_filters
 
 
 def mount_tracking(app, config, registry, pipeline, render, csrf_token):
@@ -32,14 +31,16 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
     @app.get("/tracking/brief", response_class=HTMLResponse)
     def brief(request: Request, project: int = 0, days: int = 7, clock: str = "found", watch: int = 0,
               read: bool = False):
+        journals, ids = journal_filters.options(request, config, registry)
         try:
-            view = signals.brief(registry, pid=project, days=days, clock=clock, watch=watch, include_read=read)
+            view = signals.brief(registry, pid=project, days=days, clock=clock, watch=watch, include_read=read,
+                                 journal_ids=ids, journal_order=bool(ids and journals["journal_filters"].get("journal_sort")))
         except ValueError as exc:
             raise HTTPException(400, msg(exc)) from exc
-        catalog = None if request.state.remote else showjcr.load(config)
+        catalog = journals["catalog"]
         if catalog:
             catalog.annotate(view["candidates"])
-        return render(request, "signals.html", s=view, intervals=signals.INTERVALS, catalog=catalog,
+        return render(request, "signals.html", s=view, intervals=signals.INTERVALS, **journals,
                       **tracking_translate.for_page(pipeline, view["candidates"]),
                       projects=registry.query("SELECT id,name FROM research_projects WHERE status='active' ORDER BY name"))
 
@@ -55,7 +56,7 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
     @app.get("/tracking", response_class=HTMLResponse)
     def tracking_page(request: Request, status: str = "new", lens: int = 0, min: float = 0,  # noqa: A002
                       offset: int = 0, candidate: int = 0, all: int = 0, origin: str = "",  # noqa: A002
-                      focus: int = 0, read: bool = False, jcr: str = "", cas: str = "", min_if: str = ""):
+                      focus: int = 0, read: bool = False):
         if status not in tracking.STATUSES:
             status = "new"
         if origin not in ("europepmc", "pmid") or candidate:
@@ -80,20 +81,9 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
             if target:
                 status, offset = target["status"], target["pos"] // page_size * page_size
                 lens, min, all = 0, 0, 1  # its position counts every candidate
-        catalog = None if request.state.remote else showjcr.load(config)
-        journal_ids = None
-        if candidate or request.state.remote:
-            jcr = cas = min_if = ""
-        try:
-            minimum = float(min_if) if min_if else None
-            if (minimum is not None and (not math.isfinite(minimum) or minimum < 0)
-                    or jcr not in ("", "Q1", "Q2", "Q3", "Q4") or cas not in ("", "1", "2", "3", "4")):
-                raise ValueError
-        except ValueError:
-            raise HTTPException(400, msg(ValueError("请检查期刊筛选条件。"))) from None
-        filters = {k: v for k, v in (("jcr", jcr), ("cas", cas), ("min_if", min_if)) if v}
-        if filters:
-            journal_ids = catalog.eligible(registry, jcr, cas, minimum) if catalog else "[]"
+        journals, journal_ids = journal_filters.options(request, config, registry, clear=bool(candidate))
+        catalog = journals["catalog"]
+        ordered = bool(journal_ids and journals["journal_filters"].get("journal_sort"))
         all_lenses = screening.lenses(registry, config)
         cur = next((x for x in all_lenses if x["id"] == lens), None)
         screen = screening.settings(config)
@@ -107,13 +97,13 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
             min_score = 8 if min == 8 else screening.SHORTLIST_MIN
             views = [cur] if cur else ([] if lens else all_lenses)
             items, has_next = screening.shortlist(registry, views, minimum=min_score, origin=origin,
-                                                  offset=offset, include_read=read, journal_ids=journal_ids)
+                                                  offset=offset, include_read=read, journal_ids=journal_ids, journal_order=ordered)
             page_size = screening.SHORTLIST_SIZE
         else:
             min_score = float(min) if cur and min > 0 else None
             items = tracking.candidates(registry, status, limit=page_size + 1, lens=cur,
                                         min_score=min_score, offset=offset, fold=not all, origin=origin,
-                                        journal_ids=journal_ids)
+                                        journal_ids=journal_ids, journal_order=ordered)
             has_next = len(items) > page_size
             items = items[:page_size]
             if cur:
@@ -131,9 +121,7 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
             tracking_translate.for_page(pipeline, digest["items"], schedule=False)
         return render(request, "tracking.html", status=status, items=items, item_ids={c["id"] for c in items},
                       focused=focused, can_focus=can_focus, include_read=read and focused,
-                      catalog=catalog, journal_filters=filters, journal_scope="&" + urlencode(filters) if filters else "",
-                      journal_unavailable=not request.state.remote and not catalog and (
-                          bool(filters) or bool((config.raw.get("tracking") or {}).get("showjcr_db"))),
+                      **journals,
                       offset=offset, page_size=page_size, has_next=has_next,
                       **tracking_translate.for_page(pipeline, items, schedule=not origin),
                       trial_settings=trial.settings(config),

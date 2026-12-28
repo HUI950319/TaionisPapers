@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from datetime import date, timedelta
 
+from . import showjcr
 from .doi import normalize
 from .metadata import OPENALEX, MetadataClient
 from .registry import Registry, now_iso
@@ -160,7 +161,7 @@ def citing_works(registry: Registry, client: MetadataClient, paper_id: int, limi
     if not oid:
         return []
     res = client._get_json(f"{OPENALEX}/works", {  # noqa: SLF001
-        "filter": f"cites:{oid}", "sort": "publication_date:desc", "per-page": limit, "select": WORK_FIELDS,
+        "filter": f"cites:{oid}", "sort": "publication_date:desc", "per-page": limit, "select": WORK_FIELDS + ",type",
         **client._openalex_params()}, cache=False)  # noqa: SLF001
     works = (res or {}).get("results", [])
     _store_works(registry, works)
@@ -168,7 +169,10 @@ def citing_works(registry: Registry, client: MetadataClient, paper_id: int, limi
     out = []
     for w in works:
         row = _work_row(w)
-        out.append({"openalex_id": row[0], "doi": row[1], "title": row[2], "year": row[3], "first_author": row[4],
+        source = (w.get("primary_location") or {}).get("source") or {}
+        out.append({"journal_issns": showjcr.issns(source.get("issn_l"), source.get("issn")),
+                    "is_preprint": w.get("type") == "preprint",
+                    "openalex_id": row[0], "doi": row[1], "title": row[2], "year": row[3], "first_author": row[4],
                     "journal": row[5], "cited_by_count": row[6],
                     "in_library": by_oid.get(row[0]) or (by_doi.get(row[1]) if row[1] else None)})
     return out

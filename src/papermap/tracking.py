@@ -1160,7 +1160,7 @@ def folded_count(registry: Registry, *, origin="", journal_ids=None) -> int:
 
 def candidates(registry: Registry, status: str = "new", limit: int = 200, lens: dict | None = None,
                min_score: float | None = None, offset: int = 0, fold: bool = False, origin: str = "",
-               journal_ids: str | None = None) -> list[dict]:
+               journal_ids: str | None = None, journal_order=False) -> list[dict]:
     """Candidates of one tab. With an AI screening ``lens``, sorted by that lens's score (unscored last);
     ``min_score`` then keeps only candidates scored at least that high under the lens. ``fold`` leaves out
     old low-scoring ones nobody looked at (see ``_folded``)."""
@@ -1169,14 +1169,18 @@ def candidates(registry: Registry, status: str = "new", limit: int = 200, lens: 
     where, params = ("", []) if status == "all" else ("WHERE c.status=?", [status])
     if extra := _origin_filter(origin):
         where += (" AND " if where else "WHERE ") + extra
-    if journal_ids is not None:
+    join, order = "", ""
+    if journal_order and journal_ids is not None:
+        join, order = "JOIN json_each(?) j ON j.value=c.id", "j.key, "
+        params.insert(0, journal_ids)
+    elif journal_ids is not None:
         where += (" AND " if where else "WHERE ") + "c.id IN (SELECT value FROM json_each(?))"
         params.append(journal_ids)
     if fold and status == "new":
         sql, extra = _folded(registry)
         where, params = f"{where} AND NOT ({sql})", [*params, *extra]
     if lens is None:
-        rows = registry.query(f"SELECT c.* FROM track_candidates c {where} ORDER BY c.score DESC, c.pub_date DESC, "
+        rows = registry.query(f"SELECT c.* FROM track_candidates c {join} {where} ORDER BY {order}c.score DESC, c.pub_date DESC, "
                               "c.id DESC LIMIT ? OFFSET ?", (*params, limit, offset))
     else:
         from . import screening
@@ -1185,7 +1189,7 @@ def candidates(registry: Registry, status: str = "new", limit: int = 200, lens: 
         cond = "" if min_score is None else (" AND " if where else "WHERE ") + "s.score >= ? AND s.sig = ?"
         ranked = registry.query(
             "SELECT c.id FROM track_candidates c LEFT JOIN track_lens_scores s ON s.candidate_id=c.id AND s.lens_id=? "
-            f"{where}{cond} ORDER BY (s.score IS NULL), (s.sig != ?), s.score DESC, c.score DESC, c.id DESC LIMIT ? OFFSET ?",
+            f"{join} {where}{cond} ORDER BY {order}(s.score IS NULL), (s.sig != ?), s.score DESC, c.score DESC, c.id DESC LIMIT ? OFFSET ?",
             (lens["id"], *params, *([min_score, sig] if min_score is not None else []), sig, limit, offset))
         # Sort narrow index entries before reading titles and abstracts for the requested page.
         ids = [r["id"] for r in ranked]
@@ -1460,6 +1464,7 @@ def await_pdf(pipeline, cid: int, dest: str) -> int:
     first = names[0].split()[-1] if names and names[0].split() else None
     keys = c.keys()
     meta = {"title": c["title"], "abstract": c["abstract"] or "", "year": c["year"], "journal": c["journal"] or "",
+            "journal_issns": c["journal_issns"],
             "pub_date": c["pub_date"], "pmid": c["pmid"], "landing": c["landing"] or "",
             "authors": [{"name": n} for n in names], "source": "tracking",
             "type": "posted-content" if c["is_preprint"] else "journal-article",

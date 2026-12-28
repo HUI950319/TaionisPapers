@@ -323,7 +323,7 @@ def now_iso() -> str:
 # Metadata the user can edit by hand (paper_meta.py): the columns and meta_json keys each one covers.
 LOCK_COLUMNS = {"title": ("title",), "authors": ("authors_json", "first_author"), "year": ("year",),
                 "journal": ("journal",), "doi": ("doi",), "abstract": ("abstract",), "pmid": (), "type": ()}
-LOCK_META = {"title": ("title",), "authors": ("authors",), "year": ("year",), "journal": ("journal", "journal_abbrev"),
+LOCK_META = {"title": ("title",), "authors": ("authors",), "year": ("year",), "journal": ("journal", "journal_abbrev", "journal_issns", "issn", "ISSN", "eissn"),
              "doi": ("doi",), "abstract": ("abstract",), "pmid": ("pmid",), "type": ("type",)}
 _LOCK_GUARDED = {c for cols in LOCK_COLUMNS.values() for c in cols} | {"meta_json"}
 

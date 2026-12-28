@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ _("搜索 - Taionis Papers") }}{% endblock %}
 {% block content %}
+{% from "_showjcr.html" import journal with context %}
 {% macro url(start=0, type=kind, extended=expand) -%}
 /search?q={{ q|urlencode }}&amp;kind={{ type|urlencode }}&amp;sort={{ sort }}&amp;offset={{ start }}{% if extended %}&amp;expand=1{% endif %}
 {%- endmacro %}
@@ -48,7 +49,7 @@
 {% for g in groups %}
 <section class="card search-group">
   <a class="sg-title" href="/?id={{ g.paper.id }}">{{ g.paper.title }}</a>
-  <span class="muted small">{{ g.paper.first_author or '' }} {{ g.paper.year or '' }} · {{ g.paper.journal or '' }} · {{ g.hits|length }} {{ _("处") }}</span>
+  <span class="muted small">{{ g.paper.first_author or '' }} {{ g.paper.year or '' }} · {{ g.paper.journal or '' }} · {{ g.hits|length }} {{ _("处") }}</span> {{ journal(g.paper) }}
   {{ result_rows(g.hits[:8],g.paper) }}
   {% if g.hits|length > 8 %}<details><summary class="muted small">{{ _("还有") }} {{ g.hits|length - 8 }} {{ _("处…") }}</summary>
     {{ result_rows(g.hits[8:],g.paper) }}

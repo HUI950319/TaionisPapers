@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ _("整理试读区 - Taionis Papers") }}{% endblock %}
 {% block content %}
+{% from "_showjcr.html" import journal with context %}
 <div class="tidy-page" data-csrf="{{ csrf }}">
 <h2>{{ _("整理试读区") }}</h2>
 <p class="muted">{{ _("按你对每篇做过什么分成几组。勾选后一次收录到文献库或丢掉；丢掉的论文进回收站，可以恢复，同一篇以后也不会再被推荐。") }}</p>
@@ -27,7 +28,7 @@
     <li data-soft="tidy-row-{{ r.id }}"><label>
       <input type="checkbox" value="{{ r.id }}" {% if g == 'worked' %}checked{% endif %}>
       <span class="tidy-body"><a href="/?id={{ r.id }}&c=trial">{{ r.title or _("（无题目）") }}</a>
-      <span class="muted small">{{ r.first_author or '' }}{% if r.year %} {{ r.year }}{% endif %}{% if r.journal %} · {{ r.journal }}{% endif %}</span>
+      <span class="muted small">{{ r.first_author or '' }}{% if r.year %} {{ r.year }}{% endif %}{% if r.journal %} · {{ r.journal }}{% endif %}</span> {{ journal(r) }}
       {% if r.evidence %}<span class="st">{{ r.evidence }} {{ _("条摘录") }}</span>{% endif %}
       {% if r.notes %}<span class="st">{{ r.notes }} {{ _("张笔记") }}</span>{% endif %}
       {% if r.marks %}<span class="st">{{ r.marks }} {{ _("处标注") }}</span>{% endif %}

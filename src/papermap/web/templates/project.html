@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ p.name }} - Taionis Papers{% endblock %}
 {% block content %}
+{% from "_showjcr.html" import journal with context %}
 <div class="project-page" id="project" data-id="{{ p.id }}" data-link="{{ ov.link_text }}">
   <div class="tr-head">
     <h1 data-project-name>{{ p.name }}</h1>
@@ -54,7 +55,7 @@
       {% if all_fields %}<select data-add="field" aria-label="{{ _("加入学科") }}"><option value="">{{ _("＋ 学科…") }}</option>{% for f in all_fields %}<option value="{{ f.slug }}">{{ fname(f) }}</option>{% endfor %}</select>{% endif %}
       <span class="project-paper-search"><input type="search" data-paper-q placeholder="{{ _("＋ 搜索论文加入") }}" aria-label="{{ _("搜索论文加入") }}"><span class="link-pop" data-paper-pop hidden></span></span>
     </div>
-    {% if ov.papers %}<ol class="project-papers" start="{{ (ov.page-1)*60+1 }}">{% for pp in ov.papers %}<li><a href="/?id={{ pp.id }}">{{ pp.title }}</a> <span class="muted small">{{ pp.first_author or '' }} {{ pp.year or '' }}{% if pp.journal %} · {{ pp.journal }}{% endif %}{% if pp.starred %} · ★{% endif %}{% if pp.read_status == 'read' %} · {{ _("已读") }}{% endif %}</span></li>{% endfor %}</ol>
+    {% if ov.papers %}<ol class="project-papers" start="{{ (ov.page-1)*60+1 }}">{% for pp in ov.papers %}<li><a href="/?id={{ pp.id }}">{{ pp.title }}</a> <span class="muted small">{{ pp.first_author or '' }} {{ pp.year or '' }}{% if pp.journal %} · {{ pp.journal }}{% endif %}{% if pp.starred %} · ★{% endif %}{% if pp.read_status == 'read' %} · {{ _("已读") }}{% endif %}</span> {{ journal(pp) }}</li>{% endfor %}</ol>
     {% if ov.pages > 1 %}<nav class="row small" aria-label="{{ _('论文范围') }}">
       {% if ov.page > 1 %}<a class="ghost-btn" href="?page={{ ov.page-1 }}#project-papers">{{ _("上一页") }}</a>{% endif %}
       <span>{{ ov.page }} / {{ ov.pages }}</span>

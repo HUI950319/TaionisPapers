@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import httpx
 
-from . import __version__
+from . import __version__, showjcr
 from .doi import normalize
 from .registry import Registry
 
@@ -275,6 +275,7 @@ def parse_crossref(msg: dict) -> dict:
         "authors": authors,
         "year": year,
         "journal": _first(msg.get("container-title")),
+        "journal_issns": showjcr.issns(msg.get("ISSN")),
         "journal_abbrev": _first(msg.get("short-container-title")),
         "type": msg.get("type", ""),
         "subtype": msg.get("subtype", ""),
@@ -309,6 +310,7 @@ def parse_openalex(w: dict) -> dict:
         "authors": authors,
         "year": w.get("publication_year"),
         "journal": src.get("display_name", "") or "",
+        "journal_issns": showjcr.issns(src.get("issn_l"), src.get("issn")),
         "type": w.get("type", ""),
         "abstract": abstract,
         "topics": topics,
@@ -333,4 +335,6 @@ def merge(cr: dict | None, oa: dict | None) -> dict:
             out["year"] = oa.get("year")
         if not out.get("journal"):
             out["journal"] = oa.get("journal", "")
+        if not out.get("journal_issns") and oa.get("journal_issns"):
+            out["journal_issns"] = oa["journal_issns"]
     return out

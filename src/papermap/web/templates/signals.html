@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_showjcr.html" import journal with context %}
 {% import "_candidate_translation.html" as translation with context %}
 {% block title %}{{ _("科研情报") }} · Taionis Papers{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/signals.css?v={{ static_v }}">{% endblock %}
@@ -16,6 +17,7 @@
     {% if s.pid %}<a class="ghost-btn" href="/memory?project={{ s.pid }}">{{ _("科研记忆") }}</a>{% endif %}
     <a class="ghost-btn" href="/tracking">{{ _("新文献") }} ↗</a></header>
   <form method="get" class="sig-row sig-filter">
+    {% for key,value in journal_filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
     <select name="project" aria-label="{{ _('研究项目') }}">
       <option value="0">{{ _("整个文献库") }}</option>
       {% for p in projects %}<option value="{{ p.id }}" {{ 'selected' if p.id == s.pid }}>{{ p.name }}</option>{% endfor %}
@@ -33,6 +35,20 @@
       <button type="submit">{{ _("应用筛选") }}</button>
     </div>
   </form>
+  {% set base_journal_url = '?project=' ~ s.pid ~ '&days=' ~ s.days ~ '&clock=' ~ s.clock ~ '&watch=' ~ s.watch ~ '&read=' ~ (1 if s.include_read else 0) %}
+  {% if catalog %}
+  <form class="journal-brief" method="get" aria-label="{{ _('期刊筛选') }}">
+    <input type="hidden" name="project" value="{{ s.pid }}"><input type="hidden" name="watch" value="{{ s.watch }}">
+    <input type="hidden" name="clock" value="{{ s.clock }}"><input type="hidden" name="days" value="{{ s.days }}">
+    <input type="hidden" name="read" value="{{ 1 if s.include_read else 0 }}">
+    <b>ShowJCR</b>
+    {% include "_journal_controls.html" %}
+    <button type="submit" class="secondary">{{ _("筛选") }}</button>
+    {% if journal_filters %}<a class="small" href="{{ base_journal_url }}">{{ _("清除期刊筛选") }}</a>{% endif %}
+  </form>
+  {% elif journal_unavailable %}
+    <p class="notice">{{ _("无法读取 ShowJCR，请检查本机数据库路径和版本。") }} <a href="{{ base_journal_url }}">{{ _("清除期刊筛选") }}</a></p>
+  {% endif %}
   <p class="muted small">{{ _("只统计本机已有记录。同一主题下同一候选只计一次，多个主题间可重叠。") }}
     {{ _("首次发现按入库日期统计，批量补查会造成高峰。") if s.clock=='found' else _("仅统计有完整发表日期的候选。") }}
     {% if s.pid %}{{ _("项目范围包括引用项目论文、命中关联学科或证据缺口的候选。") }}{% endif %}
@@ -49,7 +65,7 @@
       <section class="card sig-topics">
         <h2>{{ _("主题趋势") }}</h2>
         {% for w in s.topics %}
-        <a href="?project={{ s.pid }}&amp;days={{ s.days }}&amp;clock={{ s.clock }}&amp;watch={{ w.id if s.watch!=w.id else 0 }}&amp;read={{ 1 if s.include_read else 0 }}" class="sig-topic {{ 'on' if w.id==s.watch }}">
+        <a href="?project={{ s.pid }}&amp;days={{ s.days }}&amp;clock={{ s.clock }}&amp;watch={{ w.id if s.watch!=w.id else 0 }}&amp;read={{ 1 if s.include_read else 0 }}{{ journal_scope }}" class="sig-topic {{ 'on' if w.id==s.watch }}">
           <span>{{ w.label }}{% if w.recent %}<small>{{ _("新订阅") }}</small>{% endif %}</span>{{ bars(w.series) }}
           <strong>{{ w.now }}</strong><span class="{{ 'sig-up' if w.change>0 else 'muted' }}">{{ "%+d"|format(w.change) }}</span>
         </a>
@@ -70,12 +86,12 @@
       </section>
       <section class="card">
         <h2>{{ _("本期优先阅读") }}</h2>
-        <p class="muted small">{{ _("按引用、关注作者、缺口和学科命中排序。先取前 200 篇，显示其中最多 20 篇。") }}</p>
+        <p class="muted small">{{ _("按所选期刊指标排序，最多显示 20 篇。") if journal_filters.get("journal_sort") else _("按引用、关注作者、缺口和学科命中排序。先取前 200 篇，显示其中最多 20 篇。") }}</p>
         {{ translation.status(brief=true) }}
         {% for c in s.candidates %}
         <article class="sig-item sig-paper {{ 'seen' if c.read }}" data-cand="{{ c.id }}">
           <small>{{ c.day }} · {{ c.journal or '—' }}{% if c.is_preprint %} · {{ _("预印本") }}{% endif %}</small>
-          {% include "_showjcr.html" %}
+          {{ journal(c, "candidate") }}
           <a href="/tracking?candidate={{ c.id }}#cand-{{ c.id }}">{{ c.title }}</a>
           {{ translation.title(c) }}
           {{ translation.abstract(c) }}

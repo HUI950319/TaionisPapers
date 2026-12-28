@@ -1,6 +1,9 @@
 """Library queries shared by incremental browsing, reference exports and comparisons."""
 from __future__ import annotations
 
+import json
+
+from .. import showjcr
 from ..registry import Registry
 
 PAGE_SIZE = 80
@@ -14,7 +17,7 @@ def recent_cutoff(days: int = RECENT_DAYS) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
 
 
-def _filter(registry: Registry, q: str = "", status: str = "", c: str = ""):
+def _filter(registry: Registry, q: str = "", status: str = "", c: str = "", journal_ids=None):
     sql, params = ("FROM papers WHERE status = 'ignored'" if status == "ignored"
                    else "FROM papers WHERE status != 'ignored'"), []
     if c == "recent":  # 最近导入: everything that came in lately, wherever it went (library or trial area)
@@ -46,20 +49,23 @@ def _filter(registry: Registry, q: str = "", status: str = "", c: str = ""):
         sql += (" AND (title LIKE ? OR authors_json LIKE ? OR journal LIKE ? OR doi LIKE ? OR first_author LIKE ?"
                 " OR tags_json LIKE ?)")
         params += [like] * 6
+    if journal_ids is not None:
+        sql += " AND id IN (SELECT value FROM json_each(?))"
+        params.append(journal_ids)
     return sql, params
 
 
-def _facets(registry: Registry, q: str, status: str, c: str) -> dict:
+def _facets(registry: Registry, q: str, status: str, c: str, journal_ids=None) -> dict:
     """Count each filter against the current search and collection, before paging."""
-    if not q.strip() and c in ("", "trial"):
+    if journal_ids is None and not q.strip() and c in ("", "trial"):
         counts_by_state = registry.library_counts()
         grouped = [r for r in counts_by_state if r["trial"] == (c == "trial") and r["status"] != "ignored"]
         ignored = sum(r["n"] for r in counts_by_state if r["status"] == "ignored")
     else:
-        sql, params = _filter(registry, q, "", c)
+        sql, params = _filter(registry, q, "", c, journal_ids)
         grouped = registry.query("SELECT status, read_status, count(*) AS n, sum(starred) AS starred "
                                  + sql + " GROUP BY status, read_status", tuple(params))
-        deleted, params = _filter(registry, q, "ignored", c)
+        deleted, params = _filter(registry, q, "ignored", c, journal_ids)
         ignored = registry.one("SELECT count(*) AS n " + deleted, tuple(params))["n"]
     counts, reading = {}, {"starred": 0}
     for row in grouped:
@@ -86,9 +92,20 @@ def completed_ids(registry: Registry, collection: str) -> list[int]:
     return [r["id"] for r in registry.query("SELECT id " + sql + " ORDER BY id DESC", tuple(params))]
 
 
-def selected_range(registry: Registry, q: str, status: str, c: str, start: int, end: int) -> list[str]:
+def _ordered_ids(registry, sql, params, journal_ids):
+    matches = {row["id"] for row in registry.query("SELECT id " + sql, tuple(params))}
+    return [pid for pid in json.loads(journal_ids) if pid in matches]
+
+
+def selected_range(registry: Registry, q: str, status: str, c: str, start: int, end: int, *, journal_ids=None) -> list[str]:
     """Shift-selection spans unmounted rows. Never select records outside this filter."""
     sql, params = _filter(registry, q, status, c)
+    if journal_ids is not None:
+        ordered = _ordered_ids(registry, sql, params, journal_ids)
+        if start not in ordered or end not in ordered:
+            return []
+        first, last = sorted((ordered.index(start), ordered.index(end)))
+        return [str(pid) for pid in ordered[first:last + 1]]
     lo, hi = sorted((start, end))
     rows = registry.query("SELECT id " + sql + " AND id BETWEEN ? AND ? ORDER BY id DESC", (*params, lo, hi))
     if not rows or rows[0][0] != hi or rows[-1][0] != lo:
@@ -98,21 +115,43 @@ def selected_range(registry: Registry, q: str, status: str, c: str, start: int, 
 
 def library_page(registry: Registry, q: str, status: str, c: str, *, focus: int | None = None,
                  before: int | None = None, after: int | None = None, size: int = PAGE_SIZE,
-                 start: int | None = None) -> dict:
+                 start: int | None = None, journal_ids=None, catalog=None) -> dict:
     """Exclusive ID cursors stay stable when a new import arrives between two requests."""
     sql, params = _filter(registry, q, status, c)
     extending = before is not None or after is not None or start is not None
     list_start = 0
-    facets = {} if extending else _facets(registry, q, status, c)
+    facets = {} if extending else _facets(registry, q, status, c, journal_ids)
+    columns = _COLUMNS + (", " + showjcr.PAPER_META if catalog else "")
 
     def fetch(bounds: str = "", *ids: int, ascending: bool = False):
         if q.strip() and facets.get("list_total") == 0:
             return []  # the aggregate already proved there are no matching rows
         order = "ASC" if ascending else "DESC"
-        return registry.query(f"SELECT {_COLUMNS} {sql} {bounds} ORDER BY id {order} LIMIT ?",
+        return registry.query(f"SELECT {columns} {sql} {bounds} ORDER BY id {order} LIMIT ?",
                               (*params, *ids, size + 1))
 
-    if start is not None:
+    if journal_ids is not None:
+        ordered = _ordered_ids(registry, sql, params, journal_ids)
+        # Cursors are still paper IDs, but the interval follows the displayed metric, not numeric IDs.
+        left, right = start or 0, len(ordered)
+        if before is not None:
+            left = ordered.index(before) + 1 if before in ordered else right
+        elif after is not None:
+            right = ordered.index(after) if after in ordered else 0
+            left = max(0, right - size)
+        elif start is None and focus and focus in ordered:
+            position = ordered.index(focus)
+            if position >= size:
+                left = position
+        visible = ordered[left:min(right, left + size)]
+        data = registry.query(f"SELECT {columns} FROM papers WHERE id IN (SELECT value FROM json_each(?))",
+                              (json.dumps(visible),)) if visible else []
+        by_id = {row["id"]: row for row in data}
+        rows = [by_id[pid] for pid in visible if pid in by_id]
+        list_start = left
+        newer = before is None and left > 0 and bool(rows)
+        older = after is None and left + size < right
+    elif start is not None:
         # Only a distant scrollbar jump needs a position. Find its cursor
         # using ids alone. Ordinary scrolling continues by exclusive id.
         boundary = registry.one("SELECT id " + sql + " ORDER BY id DESC LIMIT 1 OFFSET ?",

@@ -11,7 +11,18 @@ window.pmVirtualLibrary = function (list, openPaper, toast) {
   const format = new Intl.NumberFormat(document.documentElement.lang || undefined);
   const count = document.querySelector("[data-list-count]");
   const rows = list.getElementsByClassName("paper-row");
-  const size = 80, pitch = 86, maxHeight = 12000000;
+  const journals = document.getElementById("journal-library-form");
+  const journalParams = JSON.parse(list.dataset.journals || "{}");
+  const size = 80, pitch = journals ? 108 : 86, maxHeight = 12000000;
+  journals?.addEventListener("formdata", event => {
+    const data = event.formData;
+    data.set("q", query.value.trim());
+    data.set("status", filter.value);
+    for (const [key, value] of [...data]) {
+      if (!value || (data.has("clear_journal") && ["cas", "jcr", "min_if", "journal_sort"].includes(key))) data.delete(key);
+    }
+    data.delete("clear_journal");
+  });
   let total = Number(list.dataset.total), start = Number(list.dataset.start);
   let frame = 0, timer, request, anchor, rangeRequest, keySequence = 0;
   let chosen = new Set(), lastHtml, scope = params().toString();
@@ -26,6 +37,7 @@ window.pmVirtualLibrary = function (list, openPaper, toast) {
     if (query.value.trim()) p.set("q", query.value.trim());
     if (filter.value) p.set("status", filter.value);
     if (list.dataset.c) p.set("c", list.dataset.c);
+    for (const [key, value] of Object.entries(journalParams)) p.set(key, value);
     return p;
   }
   const find = id => id ? list.querySelector('.paper-row[data-id="' + CSS.escape(String(id)) + '"]') : null;
