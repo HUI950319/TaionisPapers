@@ -3,6 +3,7 @@ from the page render (works for vector figures too), explained by a vision model
 
 from __future__ import annotations
 
+import json
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -17,9 +18,14 @@ from .llm import LLMClient
 from .pdf_import import staged_file
 from .registry import Registry, now_iso
 
-from .pdf_exhibits import find
+from .pdf_exhibits import extract, find
+
+INDEX_VERSION = 1
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS paper_exhibits (
+    paper_id INTEGER PRIMARY KEY, revision TEXT NOT NULL, version INTEGER NOT NULL, tables_json TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS figures (
     id INTEGER PRIMARY KEY, paper_id INTEGER NOT NULL, label TEXT NOT NULL, page INTEGER NOT NULL,
     x0 REAL, y0 REAL, x1 REAL, y1 REAL, legend TEXT, explanation TEXT, model TEXT, created_at TEXT,
@@ -145,7 +151,10 @@ def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None =
     ensure_schema(registry)
     revision = revision or document_revision(pdf)
     state = registry.one("SELECT signature FROM figures_state WHERE paper_id=?", (paper_id,))
-    if not force and state and state["signature"] == revision:
+    current = ("SELECT 1 FROM paper_exhibits e JOIN figures_state s ON s.paper_id=e.paper_id "
+               "WHERE e.paper_id=? AND e.revision=? AND e.version=? AND s.signature=e.revision")
+    key = (paper_id, revision, INDEX_VERSION)
+    if not force and registry.one(current, key):
         return 0
 
     # Older libraries stored size and mtime. Upgrade a matching index in place so
@@ -157,17 +166,16 @@ def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None =
         if not sources or any(row["sha256"] == revision for row in sources):
             updated = registry.execute("UPDATE figures_state SET signature=? WHERE paper_id=? AND signature=?",
                                        (revision, paper_id, state["signature"]))
-            if updated.rowcount:
+            if updated.rowcount and registry.one(current, key):
                 return 0
 
-    figs = pdf_tasks.run(find, pdf)
+    figs, tables = pdf_tasks.run(extract, pdf)
     if document_revision(pdf) != revision:  # warm any cold digest before taking the write lock
         raise ValueError(STALE_FIGURE)
     with registry.transaction() as db:
         if document_revision(pdf) != revision:
             raise ValueError(STALE_FIGURE)
-        if not force and db.execute("SELECT 1 FROM figures_state WHERE paper_id=? AND signature=?",
-                                    (paper_id, revision)).fetchone():
+        if not force and db.execute(current, key).fetchone():
             return 0
         # A paper can switch between PDFs. Keep its IDs and explanations tied
         # to the version that produced them, including when the reader switches back.
@@ -178,6 +186,18 @@ def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None =
                              "COALESCE((SELECT MAX(id) FROM figure_history),0))").fetchone()[0]
         previous = {r["label"]: r for r in db.execute("SELECT * FROM figure_history WHERE paper_id=? AND revision=?",
                                                       (paper_id, revision))}
+        # Manual crops and annotated figures survive a change of detector.
+        known = {f["label"] for f in figs}
+        for row in db.execute(
+            "SELECT f.* FROM figures f JOIN figures_state s ON s.paper_id=f.paper_id "
+            "WHERE f.paper_id=? AND s.signature=? AND (f.explanation IS NOT NULL "
+            "OR EXISTS(SELECT 1 FROM figure_crops c WHERE c.paper_id=f.paper_id AND c.revision=s.signature AND c.label=f.label) "
+            "OR EXISTS(SELECT 1 FROM figure_refs r WHERE r.paper_id=f.paper_id AND r.label=f.label))",
+            (paper_id, revision),
+        ):
+            if row["label"] not in known:
+                figs.append(dict(label=row["label"], legend=row["legend"], page=row["page"],
+                                 rect=[row[k] for k in ("x0", "y0", "x1", "y1")]))
         db.execute("DELETE FROM figures WHERE paper_id=?", (paper_id,))
         for f in figs:
             crop = db.execute("SELECT * FROM figure_crops WHERE paper_id=? AND revision=? AND label=?",
@@ -192,6 +212,8 @@ def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None =
                        (old["id"] if old else last_id, paper_id, f["label"], f["page"], *f["rect"], f["legend"],
                         old["explanation"] if old else None, old["model"] if old else None, now_iso()))
         db.execute("INSERT OR REPLACE INTO figures_state VALUES (?,?)", (paper_id, revision))
+        db.execute("INSERT OR REPLACE INTO paper_exhibits VALUES (?,?,?,?)",
+                   (*key, json.dumps(tables, ensure_ascii=False)))
     return len(figs)
 
 

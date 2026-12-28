@@ -117,8 +117,54 @@ def _figure_box(page, caption, siblings, lines, art, *, previous=False):
     return tuple((area + (-4, -4, 4, 4)) & bounds & Rect(left, top, right, max(y-1, area.y1)))
 
 
-def find(pdf: Path) -> list[dict]:
-    results = {}
+def _rules(page):
+    # Word and some typesetters emit a separate segment for each cell.
+    rows = {}
+    for drawing in page.get_drawings():
+        r = drawing["rect"] * page.rotation_matrix
+        if r.height <= 3 and r.width >= 8:
+            rows.setdefault(round(r.y0), []).append(r)
+    for _, row in sorted(rows.items()):
+        merged = None
+        for r in sorted(row, key=lambda b: b.x0):
+            if merged is None or r.x0 > merged.x1 + 4:
+                if merged is not None:
+                    yield merged
+                merged = Rect(r)
+            else:
+                merged.x1 = max(merged.x1, r.x1)
+                merged.y1 = max(merged.y1, r.y1)
+        yield merged
+
+
+def _table_box(page, title, captions, art, rules):
+    y = title.y1
+    stop = min((b.y0 for _, _, b, _ in captions if b.y0 > y+2 and
+                b.x0 < title.x1 and b.x1 > title.x0), default=page.rect.height)
+    # A grid (or a rasterized table) often gives us the complete boundary.
+    blocks = [r for r in art if r.width >= 80 and r.height >= 30
+              and r.y0 <= y+54 and y+30 <= r.y1 <= stop+3
+              and r.y0 >= title.y0-60 and r.x0 < title.x1 and r.x1 > title.x0]
+    if blocks:
+        area = Rect(max(blocks, key=lambda r: r.get_area()))
+        area.y0 = max(area.y0, y+1)
+    else:
+        # Three-line tables have no vertical borders. Pair the first rule
+        # below the caption with the last matching rule before the next title.
+        start = next((r for r in rules if y-1 <= r.y0 <= y+52 and r.width >= 80 and
+                      r.x0 < title.x1 and r.x1 > title.x0), None)
+        if start is None:
+            return None
+        ends = [r for r in rules if start.y0+24 < r.y0 < min(stop, page.rect.height*.94)
+                and abs(r.x0-start.x0) < 6 and abs(r.x1-start.x1) < 6]
+        if not ends:
+            return None
+        area = Rect(start.x0, start.y0, start.x1, ends[-1].y1)
+    return tuple((area + (-3, -2, 3, 2)) & page.rect & Rect(0, y, page.rect.width, stop))
+
+
+def extract(pdf: Path) -> tuple[list[dict], list[dict]]:
+    results, tables = {}, {}
     with pymupdf.open(pdf) as doc:
         for page in doc:
             lines = sorted(_lines(page), key=lambda ln: ln.box.y0)
@@ -126,9 +172,17 @@ def find(pdf: Path) -> list[dict]:
             if not captions:
                 continue
             art = _art(page)
+            rules = list(_rules(page)) if any(c[0] is TABLE for c in captions) else []
             siblings = [box for kind, _, box, _ in captions if kind is FIGURE]
             for kind, label, box, text in captions:
-                if kind is not FIGURE:
+                if kind is TABLE:
+                    rect = _table_box(page, box, captions, art, rules)
+                    if rect:
+                        table = tables.setdefault(label.casefold(), dict(label=label, legend=text, parts=[]))
+                        parts = table["parts"]
+                        if not parts or (page.number == parts[-1]["page"] + 1 and
+                                         re.search(r"continued|cont[.’']?d|续", text, re.I)):
+                            parts.append(dict(page=page.number, rect=rect))
                     continue
                 label = label.replace("Figure", "Fig.").replace("Fig ", "Fig. ")
                 if label in results:
@@ -144,4 +198,8 @@ def find(pdf: Path) -> list[dict]:
     def order(f):
         return (bool(re.match(r"(?:Extended|Supplement|eFig|Fig(?:ure)?\.?\s*S)", f["label"], re.I)),
                 int(re.search(r"\d+", f["label"])[0]))
-    return sorted(results.values(), key=order)
+    return sorted(results.values(), key=order), list(tables.values())
+
+
+def find(pdf: Path) -> list[dict]:
+    return extract(pdf)[0]

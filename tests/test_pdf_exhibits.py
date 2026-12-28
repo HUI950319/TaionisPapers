@@ -59,3 +59,41 @@ def test_supplement_with_parentheses_and_tiled_image(tmp_path):
     fig, = figures.find(pdf)
     assert fig["page"] == 1 and fig["rect"][1] <= 80 and fig["rect"][3] >= 315
     assert "Kaplan-Meier" in fig["legend"]
+
+
+def test_table_segments_and_roman_numerals(tmp_path):
+    from papermap.pdf_exhibits import extract
+
+    pdf = tmp_path / "grid.pdf"
+    with pymupdf.open() as doc:
+        for i, label in enumerate(("Table II. Effects", "Table II Continued", "Table S1. Baseline")):
+            p = doc.new_page()
+            p.insert_text((50, 85), label)
+            for x in (50, 150, 250):
+                p.draw_line((x, 100), (x, 190))
+            for y in (100, 130, 160, 190):
+                p.draw_line((50, y), (250, y))
+            for j in range(3):
+                p.insert_text((60, 119 + j*30), "Group")
+                p.insert_text((160, 119 + j*30), str(i+j))
+        p = doc.new_page()
+        p.insert_text((50, 180), "Table 1 shows the estimates.")
+        p.insert_text((50, 200), "Table 3. A contents entry.")
+        doc.save(pdf)
+    figs, tables = extract(pdf)
+    assert not figs and [t["label"] for t in tables] == ["Table II", "Table S1"]
+    assert [t["page"] for t in tables[0]["parts"]] == [0, 1]
+    x0, y0, x1, y1 = tables[0]["parts"][0]["rect"]
+    assert x0 <= 50 and 85 < y0 <= 100 and 250 <= x1 < 300 and 190 <= y1 < 210
+
+
+def test_unchanged_pdf_with_old_empty_index_gets_repaired_once(tmp_path, registry, monkeypatch):
+    from papermap.evidence import document_revision
+    from .test_figures import figure_pdf
+    pdf = figure_pdf(tmp_path / "empty.pdf")
+    figures.ensure_schema(registry)
+    registry.execute("INSERT INTO figures_state VALUES (?,?)", (1, document_revision(pdf)))
+    assert figures.sync(registry, 1, pdf) == 1
+    assert registry.one("SELECT label FROM figures WHERE paper_id=1")[0] == "Fig. 1"
+    monkeypatch.setattr(figures.pdf_tasks, "run", lambda *a: 1/0)
+    assert figures.sync(registry, 1, pdf) == 0
