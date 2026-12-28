@@ -97,3 +97,58 @@ def test_unchanged_pdf_with_old_empty_index_gets_repaired_once(tmp_path, registr
     assert registry.one("SELECT label FROM figures WHERE paper_id=1")[0] == "Fig. 1"
     monkeypatch.setattr(figures.pdf_tasks, "run", lambda *a: 1/0)
     assert figures.sync(registry, 1, pdf) == 0
+
+
+def test_table_library_png_draft_and_revision_guard(config, registry, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from papermap.evidence import document_revision
+    from papermap.web.app import create_app
+    from .test_pipeline import make_pipeline
+    from .test_figures import figure_pdf
+
+    pdf = figure_pdf(tmp_path / "article.pdf")
+    pipe, _ = make_pipeline(config, registry)
+    pipe.handle_path(pdf)
+    pdf = tmp_path / "table.pdf"
+    with pymupdf.open() as doc:
+        p = doc.new_page()
+        p.insert_text((50, 84), "Table 1. Characteristics")
+        for x in (50, 200, 350):
+            p.draw_line((x, 100), (x, 220))
+        for y in (100, 130, 160, 190, 220):
+            p.draw_line((50, y), (350, y))
+        for i, (a, b) in enumerate([("Arm", "Number"), ("First", "123"), ("Second", "456"), ("Third", "789")]):
+            p.insert_text((60, 119+i*30), a)
+            p.insert_text((210, 119+i*30), b)
+        doc.save(pdf)
+    monkeypatch.setattr(pipe, "pdf_for", lambda _: pdf)
+    client = TestClient(create_app(config, registry, pipe), base_url="http://127.0.0.1:8765")
+    assert "Characteristics" in client.get("/tables?paper=1").text
+    rev = document_revision(pdf)
+    path = "/api/tables/1/0/0"
+    assert client.get(path + ".png?revision=" + rev).content.startswith(b"\x89PNG")
+    assert client.get(path + ".png?revision=old").status_code == 409
+    assert client.get("/api/tables/1/-1/0.png?revision=" + rev).status_code == 404
+    assert "123" in client.get(path + ".csv?revision=" + rev).text
+    assert "Table 1" in client.get("/tables").text
+    assert "Table 1" not in client.get("/tables?q=nomatch").text
+    figure_pdf(tmp_path / "changed.pdf").replace(pdf)
+    assert client.get(path + ".png?revision=" + rev).status_code == 409
+    assert client.get(path + ".csv?revision=" + rev).status_code == 409
+
+
+def test_previous_manual_crop_reference_and_explanation_survive_detector_change(tmp_path, registry, monkeypatch):
+    from .test_figures import figure_pdf
+
+    pdf = figure_pdf(tmp_path / "original.pdf")
+    figures.sync(registry, 1, pdf)
+    before = registry.one(figures.FIGURE_ROWS)
+    figures.replace_crop(registry, pdf, before, 0, [63, 125, 450, 383])
+    figures.set_ref(registry, 1, before["label"], True, "Review this plot")
+    registry.execute("UPDATE figures SET explanation='keep' WHERE id=?", (before["id"],))
+    registry.execute("UPDATE paper_exhibits SET version=-1")
+    monkeypatch.setattr(figures, "extract", lambda path: ([], []))
+    figures.sync(registry, 1, pdf)
+    saved = registry.one("SELECT id,x0,y0,x1,y1,explanation FROM figures")
+    assert tuple(saved) == (before["id"], 63, 125, 450, 383, "keep")
+    assert figures.refs(registry)[1, before["label"]] == "Review this plot"

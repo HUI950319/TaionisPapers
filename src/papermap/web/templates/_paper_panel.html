@@ -176,7 +176,9 @@
     {% for u in update_cards %}{{ ucard(u, 'question', update_outcomes) }}{% endfor %}
     </div>
   </div>
-  <div class="tab-body" data-body="figures" hidden><div class="fig-grid" data-figures="{{ p.id }}"><p class="muted small">{{ _("读取中…") }}</p></div></div>{% endif %}
+  <div class="tab-body" data-body="figures" hidden>
+    {% if not request.state.remote %}<p><a href="/tables?paper={{ p.id }}">{{ _("查看本篇表格与 PMC 原图") }} →</a></p>{% endif %}
+    <div class="fig-grid" data-figures="{{ p.id }}"><p class="muted small">{{ _("读取中…") }}</p></div></div>{% endif %}
   <div class="tab-body" data-body="info" hidden>
     {% if has_pdf and p.status == 'done' and p.kb_path %}
     <h3>{{ _("补充材料") }}</h3>

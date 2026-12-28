@@ -1147,6 +1147,9 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
             raise ValueError(figmod.STALE_FIGURE)
         return f, pdf
 
+    from .table_routes import mount_tables
+    mount_tables(app, config, registry, pipeline, render, json_body)
+
     @app.get("/api/figures/{paper_id}")
     def figures_list(paper_id: int):
         from .. import figures as figmod

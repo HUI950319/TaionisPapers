@@ -203,3 +203,25 @@ def extract(pdf: Path) -> tuple[list[dict], list[dict]]:
 
 def find(pdf: Path) -> list[dict]:
     return extract(pdf)[0]
+
+
+def draft_rows(pdf, part):
+    """A single PDF segment only. Multiple pages may have different inferred columns."""
+    with pymupdf.open(pdf) as doc:
+        page = doc[part["page"]]
+        region = Rect(part["rect"]) * page.derotation_matrix
+        found = page.find_tables(clip=region)
+        candidates = []
+        for table in found.tables:
+            bbox = Rect(table.bbox)
+            overlap = (region & bbox).get_area()
+            if (table.row_count >= 2 and table.col_count >= 2
+                    and table.row_count * table.col_count <= 50000
+                    and overlap > .4 * region.get_area() and overlap > .8 * bbox.get_area()):
+                candidates.append(table)
+        if len(candidates) != 1:
+            return []
+        rows = [[(s or "").strip() for s in row] for row in candidates[0].extract()]
+        # Detectors can turn a blank gutter into an entire extra column.
+        keep = [i for i, col in enumerate(zip(*rows)) if any(col)]
+        return [[row[i] for i in keep] for row in rows] if len(keep) >= 2 else []
