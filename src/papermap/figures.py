@@ -17,7 +17,8 @@ from .llm import LLMClient
 from .pdf_import import staged_file
 from .registry import Registry, now_iso
 
-LEGEND_RE = re.compile(r"^\s*((?:Extended Data |Supplementary )?Fig(?:ure)?\.?\s*(\d+)[a-z]?)\s*(?:\||:|\.|\s{2,}|\s[A-Z]|$)", re.I)
+from .pdf_exhibits import find
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS figures (
     id INTEGER PRIMARY KEY, paper_id INTEGER NOT NULL, label TEXT NOT NULL, page INTEGER NOT NULL,
@@ -48,95 +49,6 @@ CREATE TABLE IF NOT EXISTS figure_history (
 
 def ensure_schema(registry: Registry) -> None:
     registry.ensure_schema(SCHEMA)
-
-
-def _split_caption(page, label) -> tuple[str, float] | None:
-    # PyMuPDF sometimes puts lines from two columns in one block. Match the
-    # left edge of each line to the figure number, not the whole block.
-    flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-    blocks = page.get_text("dict", flags=flags)["blocks"]
-    for block in sorted(blocks, key=lambda b: b["bbox"][1]):
-        if not 0 <= block["bbox"][1] - label[3] < 14:
-            continue
-        lines = [ln for ln in block.get("lines", []) if abs(ln["bbox"][0] - label[0]) <= 18]
-        text = " ".join("".join(s["text"] for s in ln["spans"]).strip() for ln in lines).strip()
-        if text and not LEGEND_RE.match(text) and not re.match(r"Table\s+\d", text, re.I):
-            return text, max(ln["bbox"][3] for ln in lines)
-    return None
-
-
-def find(pdf: Path) -> list[dict]:
-    """Figure regions: the area above each legend (or the previous page when the legend starts a page)."""
-    from collections import Counter
-
-    out, seen = [], set()
-    with pymupdf.open(pdf) as doc:
-        # dominant (body) font size: text inside figures is smaller and must not bound a figure
-        sizes: Counter = Counter()
-        page_sizes = []
-        for page in doc:
-            per = {}
-            for b in page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES).get("blocks", []):
-                if b.get("type") != 0:
-                    continue
-                c: Counter = Counter()
-                for ln in b.get("lines", []):
-                    for sp in ln.get("spans", []):
-                        c[round(sp["size"], 1)] += len(sp["text"].strip())
-                if c:
-                    sz = c.most_common(1)[0][0]
-                    sizes[sz] += sum(c.values())
-                    per[tuple(round(v, 1) for v in b["bbox"])] = sz
-            page_sizes.append(per)
-        body = sizes.most_common(1)[0][0] if sizes else 9.0
-        for pno, page in enumerate(doc):
-            W, H = page.rect.width, page.rect.height
-            blocks = sorted((b for b in page.get_text("blocks") if b[6] == 0), key=lambda b: b[1])
-
-            def body_text(x) -> bool:
-                sz = page_sizes[pno].get(tuple(round(v, 1) for v in x[:4]))
-                return sz is None or sz >= body - 0.6
-            previous_bottom = 36.0
-            for b in blocks:
-                text = b[4].strip()
-                m = LEGEND_RE.match(text)
-                if not m:
-                    continue
-                label = re.sub(r"\s+", " ", m.group(1)).replace("Figure", "Fig.").replace("Fig ", "Fig. ")
-                label = re.sub(r"Fig\.\.", "Fig.", label)
-                if label in seen:
-                    continue
-                legend_top = b[1]
-                # top of the figure: bottom of the last long text block above the legend
-                above = [x for x in blocks if x[3] <= legend_top - 2 and len(x[4].strip()) > 250 and body_text(x)]
-                top = max([x[3] for x in above] + [previous_bottom])
-                legend = " ".join(text.split())
-                bottom = b[3]
-                if text == m.group(1):
-                    caption = _split_caption(page, b)
-                    if not caption:
-                        continue
-                    legend += " " + caption[0]
-                    bottom = caption[1]
-                else:
-                    for nb in blocks:
-                        if 0 < nb[1] - b[3] < 14 and not LEGEND_RE.match(nb[4]):
-                            legend += " " + " ".join(nb[4].split())
-                            bottom = max(bottom, nb[3])
-                if legend_top - top >= 80:
-                    rect = (24.0, top + 2, W - 24.0, legend_top - 2)
-                    out.append({"label": label, "page": pno, "rect": rect, "legend": legend[:3000]})
-                    seen.add(label)
-                    # A second figure on this page must not include the first figure.
-                    previous_bottom = bottom
-                elif pno > 0 and previous_bottom == 36.0:  # legend at the top, figure on the previous page
-                    out.append({"label": label, "page": pno - 1, "rect": (24.0, 36.0, W - 24.0, H - 36.0), "legend": legend[:3000]})
-                    seen.add(label)
-    def order(f: dict) -> tuple:
-        ext = "Extended" in f["label"] or "Supplementary" in f["label"]
-        num = int(re.search(r"\d+", f["label"]).group(0))
-        return (ext, num)
-    return sorted(out, key=order)
 
 
 # Plot types named in figure legends, for filtering the gallery when looking for drawing references.
