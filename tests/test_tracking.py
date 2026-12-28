@@ -226,7 +226,8 @@ def test_pubmed_only_watch_and_preview(config, registry, pdfs, monkeypatch):
         if path == "efetch.fcgi":
             return httpx.Response(200, text=PUBMED_XML)
         return httpx.Response(200, json={"esearchresult": {
-            "idlist": ["41000001", "41000002"], "count": "23", "querytranslation": "test [tiab]",
+            "idlist": ["41000001", "41000002"], "count": "23" if params["retmax"] == 3 else "2",
+            "querytranslation": "test [tiab]",
             "warninglist": {"phrasesignored": ["ignored"]}}})
 
     monkeypatch.setattr(tracking.PubMedSource, "_get", mock_get)
@@ -256,7 +257,7 @@ def test_pubmed_only_watch_and_preview(config, registry, pdfs, monkeypatch):
     watch = registry.one("SELECT * FROM track_watches WHERE id=?", (wid,))
     assert watch["auto"] == 0 and watch["kind"] == "pubmed"
     tracking.PubMedSource(pipe.metadata).fetch(registry, watch, date(2025, 1, 1), 30)
-    assert seen[-2][1]["term"] == f'({query}) AND ("2025/01/01"[EDAT] : "3000"[EDAT])'
+    assert seen[-2][1]["term"] == f'({query}) AND ("2025/01/01"[EDAT] : "{date.today():%Y/%m/%d}"[EDAT])'
     registry.execute("INSERT INTO track_cursors(watch_id,source,last_error) VALUES (?,'pubmed','failed')", (wid,))
     assert not tracking_recovery.pending(registry, date.today(), force=True)
     endpoint = f"{url}/{wid}"
@@ -328,7 +329,7 @@ def test_pubmed_fetch_uses_entrez_date_and_parses(config, registry):
     def handler(req):
         seen.append(req.url)
         if "esearch" in req.url.path:
-            return httpx.Response(200, json={"esearchresult": {"idlist": ["41000001", "41000002"]}})
+            return httpx.Response(200, json={"esearchresult": {"count": "2", "idlist": ["41000001", "41000002"]}})
         return httpx.Response(200, text=PUBMED_XML)
 
     md = MetadataClient(registry, transport=httpx.MockTransport(handler))

@@ -1,0 +1,15 @@
+.medical-screen { max-width:1060px; margin:auto; overflow-wrap:anywhere; }
+.medical-screen .tr-card { background:var(--card); padding:14px 18px; }
+.medical-screen p { margin:7px 0; }
+.med-tools { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:12px 0; }
+.med-tools label { display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:13px; max-width:100%; }
+.med-tools :is(select,input) { max-width:100%; min-width:0; }
+.med-note, .med-note input { flex:1 1 160px; }
+.med-review { padding-top:10px; margin-bottom:0; border-top:1px solid var(--line); }
+.med-evidence { display:grid; grid-template-columns:fit-content(28%) 1fr; gap:6px 12px; font-size:13px; }
+.med-evidence dt { color:var(--muted); }
+.med-evidence dd { margin:0; }
+.med-evidence b { margin-right:5px; }
+.med-state[data-state=reviewed], .med-confirmed { color:var(--ok); }
+.med-state[data-state=failed], .med-flag { color:var(--warn); }
+.medical-screen details summary { cursor:pointer; color:var(--accent); }

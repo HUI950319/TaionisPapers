@@ -20,7 +20,7 @@ import re
 import sqlite3
 import threading
 
-from . import i18n
+from . import i18n, medical_screening
 from .i18n import L
 from .registry import Registry, now_iso
 
@@ -69,8 +69,7 @@ def ensure_schema(registry: Registry) -> None:
     from . import tracking
 
     tracking.ensure_schema(registry)
-    with registry._lock, registry.conn:  # noqa: SLF001
-        registry.conn.executescript(SCHEMA)
+    registry.ensure_schema(SCHEMA + medical_screening.SCHEMA)
 
 
 def settings(config) -> dict:
@@ -300,7 +299,8 @@ def estimate(pipeline, n: int) -> dict:
             "spent": pipeline.registry.month_cost()}
 
 
-def score(pipeline, lens_id: int, ids: list[int], should_stop=lambda: False, progress=lambda n: None) -> int:
+def score(pipeline, lens_id: int, ids: list[int], should_stop=lambda: False, progress=lambda n: None,
+          *, medical=False) -> int:
     """Score candidates under one lens, BATCH per call. Raises BudgetExceeded / LLM errors to the caller."""
     from . import i18n
 
@@ -312,7 +312,8 @@ def score(pipeline, lens_id: int, ids: list[int], should_stop=lambda: False, pro
     sig = signature(registry, lens, pipeline.config)
     language = i18n.content_language(pipeline.config)
     ex = examples(registry)
-    system = SYSTEM.replace("{lang}", i18n.prose_language(pipeline.config))
+    scope = medical_screening.mode(registry, lens) or ("general" if medical else "")
+    system = SYSTEM.replace("{lang}", i18n.prose_language(pipeline.config)) + medical_screening.prompt(scope)
     eff = _eff(pipeline)
     done = 0
     for i in range(0, len(ids), BATCH):
@@ -323,7 +324,7 @@ def score(pipeline, lens_id: int, ids: list[int], should_stop=lambda: False, pro
             tuple(ids[i:i + BATCH]))
         if not chunk:
             continue
-        refs = {f"C{r['id']}": r["id"] for r in chunk}
+        refs = {f"C{r['id']}": r for r in chunk}
         items = "\n\n".join(f"[C{r['id']}] {r['title']} ({r['journal'] or ''} {r['year'] or ''})\n"
                             f"{(r['abstract'] or '(no abstract)')[:900]}" for r in chunk)
 
@@ -346,16 +347,31 @@ def score(pipeline, lens_id: int, ids: list[int], should_stop=lambda: False, pro
 
         user = "LENS:\n" + text + ("\n\n" + ex if ex else "") + "\n\nCANDIDATES:\n" + items
         kwargs = {"eff": eff} if eff else {}
-        res = pipeline.llm.chat_json(system, user, validate, purpose="tracking_screen", max_tokens=4000, **kwargs)
+        try:
+            res = pipeline.llm.chat_json(system, user, validate, purpose="tracking_screen",
+                                         max_tokens=8000 if scope else 4000, **kwargs)
+        except Exception as exc:
+            medical_screening.failed(registry, lens_id, sig, chunk, exc)
+            raise
         now = now_iso()
         with registry._lock, registry.conn:  # noqa: SLF001
+            # A lens can be deleted or old candidates pruned while the model is running.
+            if not registry.conn.execute("SELECT 1 FROM track_lenses WHERE id=?", (lens_id,)).fetchone():
+                break
+            surviving = {r[0] for r in registry.conn.execute(
+                "SELECT id FROM track_candidates WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps([c["id"] for c in chunk]),))}
             for x in res.data["ranks"]:
                 q = str(x.get("question") or "").strip()
+                candidate = refs[x["id"]]
+                if candidate["id"] not in surviving:
+                    continue
                 registry.conn.execute(
                     "INSERT OR REPLACE INTO track_lens_scores(lens_id, candidate_id, score, reason, matched, sig, scored_at) "
                     "VALUES (?,?,?,?,?,?,?)",
-                    (lens_id, refs[x["id"]], max(0.0, min(10.0, float(x["score"]))), str(x.get("reason") or "")[:300],
+                    (lens_id, candidate["id"], max(0.0, min(10.0, float(x["score"]))), str(x.get("reason") or "")[:300],
                      qmap.get(q, "")[:200], sig, now))
+                medical_screening.record(registry.conn, lens_id, sig, candidate, x, scope, now)
         done += len(res.data["ranks"])
         progress(done)
     return done
@@ -371,7 +387,8 @@ def status(lens_id: int) -> dict:
         return dict(_runs.get(lens_id) or {"running": False})
 
 
-def start(pipeline, lens_id: int, n: int, *, statuses=ACTIVE, newest=False, discovered=None, wait=False) -> dict:
+def start(pipeline, lens_id: int, n: int, *, statuses=ACTIVE, newest=False, discovered=None, wait=False,
+          medical_ids=None) -> dict:
     lens = get(pipeline.registry, lens_id)
     if lens is None:
         raise ValueError("这个视角不存在。")
@@ -386,7 +403,17 @@ def start(pipeline, lens_id: int, n: int, *, statuses=ACTIVE, newest=False, disc
                 return {"ok": True, "done": 0, "total": 0}
         if (_runs.get(lens_id) or {}).get("running"):
             return {"ok": True, "already": True}
-        ids = pending_ids(pipeline.registry, lens, n if n > 0 else None, statuses=statuses, newest=newest)
+        if medical_ids is None:
+            ids = pending_ids(pipeline.registry, lens, n if n > 0 else None, statuses=statuses, newest=newest)
+        else:
+            # An explicit review-page request may include older scores without supporting quotes.
+            seer = medical_screening.mode(pipeline.registry, lens) == "seer"
+            ids = [r["id"] for r in pipeline.registry.query(
+                """SELECT c.id FROM track_candidates c WHERE c.status IN ('new','later')
+                   AND c.id IN (SELECT value FROM json_each(?))
+                   AND NOT EXISTS (SELECT 1 FROM track_medical_reviews h WHERE h.lens_id=?
+                       AND h.candidate_id=c.id AND (NOT ? OR h.seer_use!=''))""",
+                (json.dumps(medical_ids), lens_id, seer))]
         if discovered is not None:
             ids = [cid for cid in ids if cid in discovered]
         st = _runs[lens_id] = {"running": True, "done": 0, "total": len(ids), "error": "", "stop": False}
@@ -401,7 +428,7 @@ def start(pipeline, lens_id: int, n: int, *, statuses=ACTIVE, newest=False, disc
         try:
             update(0)
             score(pipeline, lens_id, ids, should_stop=lambda: st["stop"] or not settings(pipeline.config)["enabled"],
-                  progress=update)
+                  progress=update, medical=medical_ids is not None)
         except Exception as exc:  # noqa: BLE001 - shown on the page
             st["error"] = str(exc)[:300]
             pipeline.registry.log("warning", f"AI screening stopped: {exc}")

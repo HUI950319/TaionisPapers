@@ -14,13 +14,14 @@ import json
 import logging
 import re
 import threading
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 from rapidfuzz import fuzz, process
 
-from . import discovery, showjcr
+from . import discovery, pubmed_watch, showjcr
 from . import tracking_recovery as recovery
 from .doi import normalize as norm_doi
 from .europe_pmc import EuropePMC
@@ -81,7 +82,7 @@ CREATE TABLE IF NOT EXISTS track_hits (
     PRIMARY KEY (candidate_id, watch_id, source)
 );
 CREATE TABLE IF NOT EXISTS track_state (key TEXT PRIMARY KEY, value TEXT);
-"""
+""" + pubmed_watch.SCHEMA
 
 
 # Columns added later: where "take in" sends the paper, and the translated title / abstract.
@@ -91,7 +92,7 @@ CANDIDATE_COLUMNS = {"dest": "TEXT NOT NULL DEFAULT 'library'",  # trial (试读
 
 
 def ensure_schema(registry: Registry) -> None:
-    registry.ensure_schema(SCHEMA, {"track_candidates": CANDIDATE_COLUMNS})
+    registry.ensure_schema(SCHEMA, {"track_candidates": CANDIDATE_COLUMNS, "track_watches": {"previous_query": "TEXT"}})
 
 
 def settings(config) -> dict:
@@ -176,10 +177,13 @@ def sync_watches(registry: Registry, taxonomy=None) -> None:
 
 def watches(registry: Registry) -> list[dict]:
     ensure_schema(registry)
+    windows = {r["watch_id"]: dict(r) for r in registry.query(
+        "SELECT watch_id,since,through,total,fetched,filtered,duplicates,added,finished FROM track_pubmed_windows")}
     out = []
     for w in registry.query("SELECT * FROM track_watches ORDER BY kind='cites' DESC, kind, label"):
         d = dict(w)
         d["kind_label"] = KINDS.get(d["kind"], d["kind"])
+        d["pubmed_window"] = windows.get(w["id"])
         d["cursors"] = [dict(c, source_label=SOURCE_NAMES.get(c["source"], c["source"]),
                              last_error=_failure_label(c["last_error"]) if c["last_error"] else None)
                         for c in registry.query("SELECT * FROM track_cursors WHERE watch_id=?", (w["id"],))]
@@ -300,7 +304,11 @@ def set_watch(registry: Registry, wid: int, enabled=None, query=None, delete=Fal
         if not q:
             raise ValueError("检索式不能为空。")
         with registry.transaction() as db:
+            if w["kind"] == "pubmed" and q != w["query"]:
+                db.execute("UPDATE track_watches SET previous_query=query WHERE id=?", (wid,))
             db.execute("UPDATE track_watches SET query=?, query_edited=1 WHERE id=?", (q, wid))
+            if q != w["query"]:
+                db.execute("DELETE FROM track_pubmed_windows WHERE watch_id=?", (wid,))
             if w["kind"] in ("query", "pubmed") and q != w["query"]:
                 # A changed search starts a fresh discovery window. Keep past candidates.
                 db.execute("DELETE FROM track_cursors WHERE watch_id=?", (wid,))
@@ -485,11 +493,16 @@ class PubMedSource:
         q = (watch["query"] or "").strip()
         if not q:
             return []
-        ids = self._esearch(self._window(q, since), per_page)["idlist"]
-        if not ids:
-            return []
+        ids = pubmed_watch.complete_ids(self, q, since, date.today())
+        size = max(1, min(per_page, 100))
+        return [r for i in range(0, len(ids), size) for r in self.articles(ids[i:i + size])]
+
+    def articles(self, ids):
         xml = self._get("efetch.fcgi", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml"}).text
-        return self.parse(xml, expected=ids)
+        rows = self.parse(xml, expected=ids)
+        if len({r["pmid"] for r in rows}) != len(rows):
+            raise RuntimeError("PubMed: invalid duplicate articles")
+        return [r for r in rows if r["title"]]
 
     def search(self, query: str, limit: int, since_year: int | None = None) -> list[dict]:
         """Relevance-ranked PubMed search (PubMed syntax such as MeSH terms works), in rank order."""
@@ -744,7 +757,8 @@ def upsert(registry: Registry, rec: dict, watch_id: int, source: str, lib: tuple
     now = now_iso()
     old = find_existing(registry, rec, titles=titles)
     issns = showjcr.issns(old["journal_issns"] if old else "", rec.get("journal_issns"))
-    with registry._lock, registry.conn:  # noqa: SLF001
+    # The subscription checkpoint and its batch of candidates commit together.
+    with registry._lock, (nullcontext() if registry.conn.in_transaction else registry.conn):  # noqa: SLF001
         if old is None:
             cur = registry.conn.execute(
                 "INSERT INTO track_candidates(doi, openalex_id, pmid, title, title_key, abstract, year, pub_date, journal, "
@@ -847,6 +861,12 @@ class _Round:
         failure = self.paused.get(name)
         if failure is None:
             try:
+                if isinstance(source, PubMedSource) and watch["query"].strip():
+                    through, added = pubmed_watch.harvest(
+                        source, self.registry, watch, since, self.today, self.limit,
+                        lambda records: self._store(watch, name, records))
+                    recovery.record_success(self.registry, watch, name, through, added)
+                    return
                 recs = source.fetch(self.registry, watch, since, self.limit)
             except Exception as exc:  # noqa: BLE001 - a source cannot interrupt other providers
                 failure = exc
@@ -859,17 +879,22 @@ class _Round:
             self.errors.append(f"{SOURCE_NAMES[name]} · {watch['label']}: {msg}")
             recovery.record_error(self.registry, watch["id"], name, msg)
             return
-        added = 0
-        for rec in recs:
-            cid, new = upsert(self.registry, rec, watch["id"], name, self.lib, titles=self.titles)
-            if cid:
-                self.touched.add(cid)
-                if new:
-                    self.discovered.add(cid)
-                    added += 1
+        added = self._store(watch, name, recs)
         recovery.record_success(self.registry, watch, name, self.today, added)
         if name == "europepmc":
             self.supplemented += 1
+
+    def _store(self, watch, name, recs):
+        touched, added = set(), set()
+        for rec in recs:
+            cid, new = upsert(self.registry, rec, watch["id"], name, self.lib, titles=self.titles)
+            if cid:
+                touched.add(cid)
+                if new:
+                    added.add(cid)
+        self.touched.update(touched)
+        self.discovered.update(added)
+        return len(added)
 
     def supplement(self, *, manual=False, force=False):
         if not manual and (not self.interrupted or not recovery.automatic(self.registry)):
@@ -1090,8 +1115,10 @@ def run_scheduler(pipeline, stop: threading.Event | None = None, interval_s: flo
 
 def prune(registry: Registry, days: int = 90) -> None:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
-    registry.execute("DELETE FROM track_candidates WHERE status IN ('new','dismissed') AND score < 4 AND updated_at < ?",
-                     (cutoff,))
+    sql = "DELETE FROM track_candidates WHERE status IN ('new','dismissed') AND score < 4 AND updated_at < ?"
+    if registry.one("SELECT 1 FROM sqlite_master WHERE name='track_medical_reviews'"):
+        sql += " AND NOT EXISTS (SELECT 1 FROM track_medical_reviews r WHERE r.candidate_id=track_candidates.id)"
+    registry.execute(sql, (cutoff,))
     if registry.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='track_lens_scores'"):
         registry.execute("DELETE FROM track_lens_scores WHERE candidate_id NOT IN (SELECT id FROM track_candidates)")
 
@@ -1278,6 +1305,7 @@ def badge(registry: Registry) -> int:
 
 
 _FAILURES = {
+    "pending_batches": L("还有题录待补，下次检查时继续"),
     "cert": L("证书校验失败"), "tls": L("TLS 连接中断"), "dns": L("域名解析失败"),
     "proxy": L("代理连接失败"), "limited": L("请求受限"), "denied": L("访问被拒绝"),
     "timeout": L("连接超时"), "tags": L("不支持 PubMed 字段标签"),

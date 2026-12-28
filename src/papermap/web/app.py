@@ -3404,6 +3404,10 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
     from .tracking_routes import mount_tracking
 
     mount_tracking(app, config, registry, pipeline, render, csrf_token)
+
+    from .medical_screening_routes import mount_medical_screening
+
+    mount_medical_screening(app, config, registry, pipeline, render, csrf_token)
     from .extras_routes import mount_extras
 
     mount_extras(app, config, registry, pipeline, render, _gettext, _fname, lambda t: _check_csrf(t, csrf_token))

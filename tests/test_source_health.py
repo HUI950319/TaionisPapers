@@ -320,7 +320,7 @@ def test_daily_pass_supplements_once_and_resumes_pubmed_without_duplicates(confi
         if "esearch" in req.url.path:
             expected = date.fromisoformat(last) - timedelta(days=tracking.OVERLAP_DAYS)
             assert f'{expected:%Y/%m/%d}' in req.url.params["term"]
-            return httpx.Response(200, json={"esearchresult": {"idlist": ["41000001", "41000002"]}})
+            return httpx.Response(200, json={"esearchresult": {"count": "2", "idlist": ["41000001", "41000002"]}})
         return httpx.Response(200, text=PUBMED_XML)
 
     def ebi(req):

@@ -26,13 +26,16 @@
     const { query, label, term, op, field, recent } = form.elements;
     const add = pm.querySelector("[data-pm-add]"), example = pm.querySelector("[data-pm-example]");
     const preview = pm.querySelector("[data-pm-preview]"), result = pm.querySelector("[data-pm-result]");
+    const compare = pm.querySelector("[data-pm-compare]"), report = pm.querySelector("[data-pm-comparison]");
+    const restore = pm.querySelector("[data-pm-restore]"), prior = form.elements.namedItem("history");
+    const { include, exclude } = form.elements;
     const save = pm.querySelector("button[type=submit]"), error = pm.querySelector("[role=alert]");
-    let watchId, revision = 0;
+    let watchId, previous, revision = 0;
     const fail = message => { error.textContent = message; error.hidden = false; };
     function invalidate() {
       revision++;
-      error.hidden = result.hidden = true;
-      preview.disabled = false;
+      error.hidden = result.hidden = report.hidden = true;
+      preview.disabled = compare.disabled = false;
       example.disabled = !!query.value.trim();
       op.disabled = !example.disabled;
     }
@@ -43,6 +46,10 @@
         label.value = button.dataset.label || "";
         label.readOnly = !!watchId;
         query.value = button.dataset.query || "";
+        previous = button.dataset.previous || "";
+        restore.hidden = !previous;
+        prior.parentElement.hidden = !watchId;
+        pm.querySelector(".pm-check").open = false;
         invalidate();
         pm.showModal();
         (watchId ? query : term).focus();
@@ -50,6 +57,8 @@
     }
     pm.querySelector("[data-pm-close]").onclick = () => pm.close();
     query.oninput = recent.onchange = invalidate;
+    include.oninput = exclude.oninput = prior.onchange = invalidate;
+    restore.onclick = () => { query.value = previous; invalidate(); query.focus(); };
     example.onclick = () => { query.value = query.placeholder; invalidate(); };
     term.onkeydown = e => {
       if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); add.click(); }
@@ -89,6 +98,54 @@
         links.append(a);
       }
       result.hidden = false;
+    };
+    compare.onclick = async () => {
+      if (term.value.trim()) { term.focus(); return fail(t("请先加入检索词或清空检索词输入框。")); }
+      if (!query.reportValidity()) return;
+      const request = revision;
+      error.hidden = report.hidden = true;
+      compare.disabled = true;
+      const data = await post("/api/tracking/pubmed/compare", {
+        watch: watchId ? Number(watchId) : null, query: query.value, recent: recent.checked,
+        include: include.value, exclude: exclude.value, history: prior.checked
+      });
+      if (revision !== request) return;
+      compare.disabled = false;
+      if (!data.ok) return fail(data.message || t("网络错误"));
+      report.replaceChildren();
+      const current = new Set(data.current.matched), old = new Set(data.saved?.matched);
+      function summary(label, item, hits) {
+        const n = data.include.filter(id => hits.has(id)).length;
+        const rate = data.include.length ? " (" + (100 * n / data.include.length).toFixed(1) + "%)" : "";
+        const line = document.createElement("p");
+        line.textContent = label + " · " + t("命中") + " " + item.count.toLocaleString()
+          + " · " + t("纳入命中") + " " + n + "/" + data.include.length + rate
+          + " · " + t("排除命中") + " " + data.exclude.filter(id => hits.has(id)).length + "/" + data.exclude.length;
+        report.append(line);
+      }
+      function group(label, ids) {
+        const pane = document.createElement("details"), title = document.createElement("summary");
+        title.textContent = label + " · " + ids.length;
+        pane.append(title);
+        for (const id of ids) {
+          const link = document.createElement("a");
+          link.href = "https://pubmed.ncbi.nlm.nih.gov/" + id + "/";
+          link.target = "_blank"; link.rel = "noreferrer";
+          link.textContent = "PMID " + id + (data.titles[id] ? " · " + data.titles[id] : "");
+          pane.append(link);
+        }
+        report.append(pane);
+      }
+      if (data.saved) summary(t("已保存检索式"), data.saved, old);
+      summary(t("当前检索式"), data.current, current);
+      group(t("未命中的纳入论文"), data.include.filter(id => !current.has(id)));
+      group(t("命中的排除论文"), data.exclude.filter(id => current.has(id)));
+      if (data.saved) {
+        group(t("对照集中新增命中"), data.current.matched.filter(id => !old.has(id)));
+        group(t("对照集中不再命中"), data.saved.matched.filter(id => !current.has(id)));
+      }
+      if (data.unavailable) report.append(t("缺少有效 PMID，未比较") + " · " + data.unavailable);
+      report.hidden = false;
     };
     form.onsubmit = async e => {
       e.preventDefault();

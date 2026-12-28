@@ -86,6 +86,9 @@ def record_error(registry, watch_id, name, reason):
 
 def record_success(registry, watch, name, today, n_new):
     with registry.transaction() as db:
+        if name == "pubmed":
+            db.execute("UPDATE track_pubmed_windows SET ids=NULL,finished=1 WHERE watch_id=? AND fetched=total",
+                       (watch["id"],))
         db.execute(
             "INSERT INTO track_cursors(watch_id, source, last_success, last_run_at, last_error, last_found) "
             "VALUES (?,?,?,?,NULL,?) ON CONFLICT(watch_id, source) DO UPDATE SET last_success=excluded.last_success, "

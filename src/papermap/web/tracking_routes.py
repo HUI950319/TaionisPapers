@@ -372,6 +372,19 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
             return {"ok": False, "message": msg(ValueError("PubMed 预览失败，请检查网络和检索式。"))}
         return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/tracking/pubmed/compare")
+    def tracking_pubmed_compare(request: Request, body: dict):
+        from .. import pubmed_watch
+
+        check_desktop(request, body)
+        try:
+            result = pubmed_watch.compare(registry, tracking.PubMedSource(pipeline.metadata), body)
+        except ValueError as exc:
+            return {"ok": False, "message": msg(exc)}
+        except (MetadataUnavailable, httpx.HTTPError, RuntimeError):
+            return {"ok": False, "message": msg(ValueError("PubMed 对照未完成，请检查网络和检索式。"))}
+        return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
+
     @app.post("/api/tracking/watches")
     def tracking_add_watch(request: Request, body: dict):
         check_desktop(request, body)

@@ -75,6 +75,13 @@
 #tr-pubmed [data-pm-result] { padding:12px; border-radius:8px; background:var(--accent-soft); overflow-wrap:anywhere; }
 #tr-pubmed [data-pm-ids] { display:inline-flex; flex-wrap:wrap; gap:8px; margin-inline:10px; }
 #tr-pubmed details { margin-top:6px; }
+#tr-pubmed .pm-check { border-top:1px solid var(--line); padding:9px 0; }
+#tr-pubmed .pm-check > :not(summary) { margin-top:9px; }
+#tr-pubmed .pm-check label:not([hidden]) { display:block; }
+#tr-pubmed [data-pm-comparison] { background:var(--accent-soft); border-radius:8px; padding:12px; overflow-wrap:anywhere; }
+#tr-pubmed [data-pm-comparison] a { display:block; }
+.tr-watch .pm-window { margin:5px 0; line-height:1.7; }
+.tr-watch .pm-window b { color:var(--accent); }
 #tr-pubmed summary { cursor:pointer; }
 @media (max-width:640px) {
   #tr-pubmed .pm-builder { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
