@@ -2,6 +2,11 @@
 {% set page = card.position[0]+1 %}
 {% set end = page if fig else card.parts[-1].page+1 %}
 {% set caption = (card.legend[card.label|length:] if card.legend.startswith(card.label) else card.legend)|trim(' .:|：') %}
+<article class="gal-item">
+  <label class="gal-check" title="{{ _('加入对比') }}">
+    <input type="checkbox" value="{{ card.ref }}" aria-label="{{ _('加入对比') }} · {{ r.first_author or '?' }} {{ r.year or '' }} · {{ card.label }}"
+           data-name="{{ r.first_author or '?' }} {{ r.year or '' }} · {{ card.label }}">
+  </label>
 {% if fig %}
   {% set url = '/api/figure/' ~ fig.id ~ '.png?scale=1&crop=1&revision=' ~ fig.revision %}
   <a class="fig-card{{ ' is-ref' if fig.is_ref }}" href="{{ url }}" data-fig="{{ fig|tojson|forceescape }}" title="{{ card.legend }}">
@@ -19,12 +24,14 @@
         <span>p. {{ page }}{% if end != page %}–{{ end }}{% endif %}</span>
       </span>
       <span class="gal-caption">{{ caption }}</span>
+      <span class="gal-clinical">{% for code in card.tags if code!='other' %}<i data-category="{{ code }}">{{ category_labels[code] }}</i>{% endfor %}</span>
       {% if fig %}
       <span class="fig-ref-note">{{ fig.ref_note }}</span>
-      <span class="fig-types">{% for key in fig.types[:3] %}<i>{{ type_labels[key] }}</i>{% endfor %}</span>
+      <span class="fig-types">{% for key in fig.types[:3] if key not in card.tags %}<i>{{ type_labels[key] }}</i>{% endfor %}</span>
       {% endif %}
     </span>
   </a>
+</article>
 {% if not fig %}
   <dialog id="{{ tid }}" class="gal-table" aria-labelledby="{{ tid }}-title">
     <header>

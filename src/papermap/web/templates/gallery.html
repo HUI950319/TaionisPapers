@@ -9,11 +9,22 @@
 {%- endmacro %}
 {% block content %}
 {% set p = params %}
-{% set filtered = p.scope or p.q or p.year or p.kind or p.main %}
+{% set filtered = p.scope or p.q or p.year or p.kind or p.main or p.category %}
 <div class="gallery" data-view="{{ p.view }}" data-tab="{{ p.tab }}">
   <header class="gal-head">
     <h2>{{ _("图表库") }}</h2>
     <span class="gal-total">{{ paper_count }} {{ _("篇论文") }}</span>
+    {% if history %}
+    <details class="gal-history">
+      <summary>{{ _("解读记录") }} · {{ history|length }}</summary>
+      <div>{% for entry in history %}
+        <a href="/gallery/compare?reading={{ entry.id }}">
+          <b>{{ _("跨论文对比") if entry.cross else _("联合解读") }} · {{ entry.count }} {{ _("项") }}</b>
+          <span>{{ entry.names }}</span><small>{{ entry.date }}</small>
+        </a>
+      {% endfor %}</div>
+    </details>
+    {% endif %}
     <div class="gal-views" role="group" aria-label="{{ _('显示方式') }}">
       <a href="{{ link(view='grid') }}" {% if p.view == 'grid' %}aria-current="true"{% endif %}>{{ icon('fields') }}{{ _("网格") }}</a>
       <a href="{{ link(view='list') }}" {% if p.view == 'list' %}aria-current="true"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h2m3 0h11M2 10h2m3 0h11M2 15h2m3 0h11"/></svg>{{ _("列表") }}</a>
@@ -35,6 +46,12 @@
       <input type="search" name="q" value="{{ p.q|keep }}" aria-label="{{ _('搜索论文、作者、图注或表题') }}" placeholder="{{ _('搜索论文、作者、图注或表题') }}">
       <button type="submit" aria-label="{{ _('搜索') }}"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4.5 4.5"/></svg></button>
     </div>
+    <select name="category" aria-label="{{ _('医学分类') }}" title="{{ _('根据图注、表题及图型筛选，一项可有多个标签。') }}">
+      <option value="">{{ _("医学分类") }}</option>
+      {% for key,label in category_labels.items() if category_counts[key] or key==p.category %}
+        <option value="{{ key }}" {{ 'selected' if p.category==key }}>{{ label }} ({{ category_counts[key] }})</option>
+      {% endfor %}
+    </select>
     <select name="scope" aria-label="{{ _('按论文筛选') }}">
       <option value="">{{ _("全部论文") }}</option>
       <option value="star" {{ 'selected' if p.scope=='star' }}>★ {{ _("星标") }}</option>
@@ -65,9 +82,16 @@
     </select>
     <label class="inline small"><input type="checkbox" name="main" value="1" {{ 'checked' if p.main }}> {{ _("只看正文图") }}</label>
     {% endif %}
-    {% if filtered %}<a class="small" href="{{ link(scope='',year=0,q='',kind='',main=0) }}">{{ _("清除筛选") }}</a>{% endif %}
+    {% if filtered %}<a class="small" href="{{ link(scope='',year=0,q='',kind='',main=0,category='') }}">{{ _("清除筛选") }}</a>{% endif %}
     {% if p.tab=='refs' and sections %}<button type="button" class="secondary" data-export-board>{{ _("导出参考图板") }}</button>{% endif %}
   </form>
+  <div class="gal-selection">
+    <div class="gal-picked" aria-live="polite">
+      <span class="muted small">{{ _("勾选 2 至 6 张图表，可跨论文选择") }}</span>
+    </div>
+    <button type="button" class="secondary" id="gal-clear" hidden>{{ _("清空") }}</button>
+    <button type="button" id="gal-compare" disabled>{{ _("对比与解读") }} <span>0</span></button>
+  </div>
   {% if selected %}
   <div class="gal-selected">
     <a class="small" href="{{ link(paper=0) }}">← {{ _("全部论文") }}</a>
@@ -82,7 +106,7 @@
       <div class="gal-paper-head">
         <h3><a href="/?id={{ r.paper_id }}">{{ r.first_author or '?' }} {{ r.year or '' }}</a></h3>
         <span class="gal-stats">{% if group.figures %}{{ group.figures }} {{ _("图") }}{% endif %}{% if group.figures and group.tables %} · {% endif %}{% if group.tables %}{{ group.tables }} {{ _("表") }}{% endif %}</span>
-        <a class="gal-open" href="{{ link(paper=r.paper_id,tab='all',scope='',q='',year=0) }}">{{ _("本篇图表与 PMC") }} →</a>
+        <a class="gal-open" href="{{ link(paper=r.paper_id,tab='all',scope='',q='',year=0,category='') }}">{{ _("本篇图表与 PMC") }} →</a>
       </div>
       <a class="gal-title" href="/?id={{ r.paper_id }}">{{ r.title }}</a>
       {% endif %}

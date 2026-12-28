@@ -63,7 +63,14 @@ $env:PAPERMAP_CONFIG = 'E:\TaionisPapers-Data-Test\config.yaml'
 - **PMC 核对**　点击「本篇图表与 PMC」，再点「获取 PMC 图表」。软件把 DOI 发给 [PMC 编号转换服务](https://pmc.ncbi.nlm.nih.gov/tools/id-converter-api/)，再查询 [PMC 开放数据](https://pmc.ncbi.nlm.nih.gov/tools/pmcaws/)。只接收 DOI、PMCID 版本标识相符的开放全文结果，图片链接限定在同版本文件清单内。展开表题可核对结构化 XML 表格和表注，导出的 CSV 按列复制合并表头。识别不了的跨列不强行填充。缓存放在开发库的 `cache/pmc-exhibits`。本地 PDF 可能是其他稿本，核对时注意版本。网络失败保留已有内容，不上传 PDF，不使用模型额度。
 - **扫描页**　可选。需要带版面模型的 PyMuPDF 和本地英文 Tesseract 数据。启动前将 `TESSDATA_PREFIX` 指向包含 `eng.traineddata` 的目录，或把该文件放在 Python 环境的 `share/tessdata` 下。程序只对文字很少的整页图像尝试生成临时 OCR 层，不改写源文件。扫描表只提供截图，补装识别数据后如有旧索引请重新索引。倾斜、低分辨率、非英文或手写内容尚未验证。
 
-运行 `python -m pytest tests/test_gallery.py tests/test_pdf_exhibits.py tests/test_pmc_exhibits.py tests/test_figures.py` 可验证图表库筛选、图表定位、缓存更新、导出与 PMC 版本核对。测试使用合成 PDF 和模拟网络响应，不需要上传私人文献。
+运行 `python -m pytest tests/test_gallery.py tests/test_medical_gallery.py tests/test_pdf_exhibits.py tests/test_pmc_exhibits.py tests/test_figures.py` 可验证图表库筛选、图表定位、缓存更新、导出与 PMC 版本核对。测试使用合成 PDF 和模拟网络响应，不需要上传私人文献。
+
+### 医学分类与联合解读
+
+- 「医学分类」按图注、表题和已有图型在本地匹配。标签可重叠，例如同一张表同时属于基线特征和逆概率加权。没有匹配到的项目归到「其他图表」。筛选提示需回到原文确认，亚组分析本身不能证明存在交互作用。
+- 勾选 2 至 6 项后点击「对比与解读」。在同一浏览器标签页切换论文、筛选和分页时保留选择。来自同一篇论文时进入联合解读，来自不同论文时进入跨论文对比。可直接查看原图和 PDF 页码，包括续表各页。
+- 只有点击「生成 AI 联合解读」才向当前视觉模型发送所选图表的裁剪图、题名、图注或表题及页码，按现有账户计费。单次至多 12 张裁剪图，合计不超过 16 MiB。原始 PDF 和其他笔记留在本机。
+- 本地数据库保存解读。相同顺序、来源和输出语言的组合复用结果。「解读记录」展示最近 8 组。PDF、裁剪、图注或题名变化后，旧解读不能作为新来源的结果显示。引用编号对应本次选择顺序，点击可定位到来源。系统检查编号和覆盖范围，数值、临床含义、可比性和推断仍需人工核验。
 
 ## PubMed 高级检索
 

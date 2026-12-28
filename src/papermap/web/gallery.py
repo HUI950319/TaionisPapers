@@ -7,7 +7,7 @@ from collections import Counter
 
 from fastapi import HTTPException
 
-from .. import figures, pmc_exhibits, projects, qa
+from .. import figures, medical_gallery as medical, pmc_exhibits, projects, qa
 from .table_routes import cached
 
 
@@ -45,7 +45,8 @@ def _tables(registry, paper, scope, q, year):
                 yield row, index, table
 
 
-def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, scope, q, year, kind, main, offset, view):
+def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, scope, q, year, kind, main, offset, view,
+                    category=""):
     q = q.strip()
     if tab not in ("figures", "tables", "refs"):
         tab = "all"
@@ -64,6 +65,7 @@ def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, sco
     groups = {}
     counts = Counter()
     type_counts = Counter()
+    categories = Counter()
 
     def add(row, item):
         pid = row["paper_id"]
@@ -73,6 +75,11 @@ def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, sco
 
     for row, types in typed:
         key = row["paper_id"], row["label"]
+        tags = medical.categories(row["legend"], types)
+        if tab != "tables" and (tab != "refs" or key in kept):
+            categories.update(tags)
+        if category and category not in tags:
+            continue
         counts["all"] += 1
         if main and row["label"].lower().startswith(("extended", "supplementary")):
             continue
@@ -89,13 +96,20 @@ def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, sco
                     paper=f"{row['first_author'] or '?'} {row['year'] or ''}", ref_note=kept.get(key, ""),
                     types=types)
         add(row, dict(category="figures", figure=data, label=row["label"], legend=row["legend"] or "",
+                      tags=tags, ref=medical.figure_ref(row),
                       position=(row["page"], row["y0"] or 0, row["x0"] or 0)))
 
     for row, index, table in _tables(registry, paper, scope, q, year):
+        tags = medical.categories(table["legend"])
+        if tab in ("all", "tables"):
+            categories.update(tags)
+        if category and category not in tags:
+            continue
         counts["tables"] += 1
         if tab in ("all", "tables"):
             first = table["parts"][0]
             add(row, dict(category="tables", index=index, label=table["label"], legend=table["legend"],
+                          tags=tags, ref=medical.table_ref(row, index, table),
                           parts=table["parts"], position=(first["page"], first["rect"][1], first["rect"][0])))
 
     counts["all"] += counts["tables"]
@@ -110,8 +124,9 @@ def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, sco
         "(id IN (SELECT paper_id FROM figures) OR id IN (SELECT paper_id FROM paper_exhibits "
         "WHERE tables_json!='[]')) ORDER BY year DESC")]
     params = dict(tab=tab, paper=paper, scope=scope, q=q, year=year, kind=kind, main=main,
-                  view="list" if view == "list" else "grid")
+                  view="list" if view == "list" else "grid", category=category)
     return dict(params=params, counts=counts, sections=visible, paper_count=len(groups),
+                category_labels=medical.LABELS, category_counts=categories, history=medical.recent(registry),
                 selected=selected, projects=projects.all_projects(registry), years=years,
                 source=cached(config, selected) if selected and selected["doi"] else None,
                 bucket=pmc_exhibits.PMC_BUCKET, type_counts=type_counts,

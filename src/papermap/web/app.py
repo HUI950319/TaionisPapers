@@ -1149,6 +1149,8 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
 
     from .table_routes import mount_tables
     mount_tables(app, config, registry, pipeline, json_body)
+    from .medical_gallery_routes import mount_gallery_readings
+    mount_gallery_readings(app, config, registry, pipeline, json_body, render)
 
     @app.get("/api/figures/{paper_id}")
     def figures_list(paper_id: int):
@@ -1331,6 +1333,9 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         typed, kept, _ = gallery_rows(paper, str(body.get("scope", "")), str(body.get("kind", "")),
                                       str(body.get("q", "")), int(body.get("main") or 0), 1,
                                       search_papers=bool(body.get("gallery")), year=body.get("year"))
+        if body.get("category"):
+            from ..medical_gallery import categories
+            typed = [(r, ts) for r, ts in typed if body["category"] in categories(r["legend"], ts)]
         if not typed:
             return {"ok": False, "message": _gettext("还没有参考图。打开任意一张图，点「收藏为参考图」。")}
         items = [{"row": r, "types": ts, "note": kept.get((r["paper_id"], r["label"]), "")} for r, ts in typed]
@@ -1360,7 +1365,7 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
     @app.get("/figures", response_class=HTMLResponse)
     def figures_page(request: Request, paper: int | None = None, scope: str = "", kind: str = "", q: str = "",
                      main: int = 0, offset: int = 0, fragment: int = 0, ref: int = 0, tab: str = "",
-                     view: str = "", year: int = 0):
+                     view: str = "", year: int = 0, category: str = ""):
         """Serve the desktop gallery, retaining the paired view and old figure fragments."""
         from .. import figures as figmod
         from .. import purposes as purp
@@ -1372,7 +1377,8 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
             from .gallery import gallery_context
             tab = {"/figures": "refs" if ref else "figures", "/tables": "tables"}.get(path, tab)
             ctx = gallery_context(config, registry, pipeline, gallery_rows, tab=tab, paper=paper,
-                                  scope=scope, q=q, year=year, kind=kind, main=main, offset=offset, view=view)
+                                  scope=scope, q=q, year=year, kind=kind, main=main, offset=offset, view=view,
+                                  category=category)
             pipeline.taxonomy()
             return render(request, "gallery.html", **ctx, purpose_counts=purp.counts(registry),
                           groups=_flat_tree(registry.collection_tree()), fields=registry.active_fields())

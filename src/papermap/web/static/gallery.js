@@ -1,5 +1,61 @@
 (() => {
 const gallery = document.querySelector('.gallery');
+// Keep a shortlist while switching papers, categories and pages in this tab.
+const boxes = [...gallery.querySelectorAll('.gal-check input')];
+const compare = document.getElementById('gal-compare');
+const clear = document.getElementById('gal-clear');
+const tray = gallery.querySelector('.gal-picked');
+const hint = tray.firstElementChild;
+const selectionKey = 'papermap.gallery.selection';
+let selected = new Map();
+function restore() {
+  try { selected = new Map(JSON.parse(sessionStorage.getItem(selectionKey) || '[]')); }
+  catch { /* In-memory selection still works when storage is disabled. */ }
+  paint();
+}
+function paint() {
+  boxes.forEach(box => {
+    box.checked = selected.has(box.value);
+    box.closest('.gal-item').classList.toggle('is-picked', box.checked);
+  });
+  compare.disabled = selected.size < 2;
+  compare.querySelector('span').textContent = selected.size;
+  clear.hidden = selected.size === 0;
+  tray.replaceChildren();
+  if (!selected.size) tray.append(hint);
+  for (const [key, label] of selected) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'secondary';
+    chip.textContent = label + ' ×';
+    chip.title = t('移出对比');
+    chip.addEventListener('click', () => { selected.delete(key); save(); });
+    tray.append(chip);
+  }
+}
+function save() {
+  try { sessionStorage.setItem(selectionKey, JSON.stringify([...selected])); } catch {}
+  paint();
+}
+boxes.forEach(box => box.addEventListener('change', () => {
+  if (box.checked && selected.size >= 6) {
+    box.checked = false;
+    window.pmToast(t('请勾选 2 至 6 张不同的图表。'));
+    return;
+  }
+  if (box.checked) selected.set(box.value, box.dataset.name);
+  else selected.delete(box.value);
+  save();
+}));
+clear.addEventListener('click', () => { selected.clear(); save(); });
+compare.addEventListener('click', () => {
+  const params = new URLSearchParams();
+  for (const key of selected.keys()) params.append('item', key);
+  location.href = '/gallery/compare?' + params;
+});
+window.addEventListener('pageshow', restore);
+restore();
+
 const filters = gallery.querySelector('.gal-tools');
 filters.addEventListener('change', e => {
   if (e.target.matches('select, input[type=checkbox]')) filters.requestSubmit();
@@ -29,7 +85,12 @@ gallery.addEventListener('pm-figure-changed', e => {
   card.querySelector('.fig-ref-note').textContent = figure.is_ref ? figure.ref_note || '' : '';
   const tags = card.querySelector('.fig-types');
   tags.replaceChildren();
+  const medical = card.querySelector('.gal-clinical');
+  medical.querySelectorAll('i').forEach(tag => {
+    if (['forest', 'survival'].includes(tag.dataset.category) && !figure.types.includes(tag.dataset.category)) tag.remove();
+  });
   for (const key of (figure.types || []).slice(0, 3)) {
+    if (medical.querySelector('[data-category="' + CSS.escape(key) + '"]')) continue;
     const button = document.querySelector('#lb_types [data-type="' + CSS.escape(key) + '"]');
     if (button) tags.appendChild(document.createElement('i')).textContent = button.textContent;
   }
@@ -43,7 +104,7 @@ gallery.querySelector('[data-export-board]')?.addEventListener('click', async e 
     const result = await window.pmApi('/api/figures/refs/export', {
       gallery: true, paper: Number(picked.get('paper')) || null, year: Number(picked.get('year')),
       scope: picked.get('scope') || '', kind: picked.get('kind') || '', q: picked.get('q') || '',
-      main: Number(picked.get('main'))
+      main: Number(picked.get('main')), category: picked.get('category') || ''
     });
     window.pmToast(result.ok ? t('已导出') + ' ' + result.count + ' ' + t('张参考图到知识库：') + result.relative :
       result.message || t('操作失败'), 6000);

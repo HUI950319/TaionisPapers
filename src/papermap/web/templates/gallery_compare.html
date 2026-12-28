@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}{{ _("图表对比") }} - Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/gallery.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+<div class="gallery gal-workspace">
+  <a class="small" href="/gallery">← {{ _("返回图表库") }}</a>
+  {% if problem %}
+    <p role="alert">{{ _(problem) }}</p>
+  {% else %}
+  <header class="gal-head">
+    <h2>{{ _("跨论文对比") if cross else _("联合解读") }}</h2>
+    <span class="gal-total">{{ sources|map(attribute='pid')|unique|list|length }} {{ _("篇论文") }} · {{ sources|length }} {{ _("项") }}</span>
+  </header>
+  {% if answer %}
+  <section class="gal-insights">
+    <div class="gal-summary"><strong>{{ _("AI 联合解读") }}</strong>
+      <span>{{ saved.model }} · {{ saved.created_at[:10] }} · {{ _("请对照原文核验") }}</span>
+    </div>
+    {% for key,name in [('synthesis',_('可比性与差异') if cross else _('联合发现')), ('limits',_('局限与核查'))] %}
+      <div class="gal-statement">
+        <h3>{{ name }}</h3>
+        <p>{{ answer[key].text }}
+          {% for n in answer[key].sources %}<a class="gal-cite" href="#source-{{ n }}" title="{{ sources[n-1].label }}">[{{ n }}]</a>{% endfor %}
+        </p>
+      </div>
+    {% endfor %}
+  </section>
+  {% else %}
+  <section class="gal-send">
+    <p>{{ _("并排查看在本地完成。生成解读会向当前模型发送所选图表的裁剪图、题名、图注和页码，消耗模型额度。") }}</p>
+    <button type="button" id="gal-read" data-items="{{ refs|tojson|forceescape }}" data-key="{{ source_key }}">{{ _("生成 AI 联合解读") }}</button>
+    <span id="gal-status" role="status"></span>
+  </section>
+  {% endif %}
+  <div class="gal-comparison">
+    {% for s in sources %}
+    <section id="source-{{ loop.index }}" class="gal-source" tabindex="-1">
+      <div class="gal-source-meta">
+      <div class="gal-source-head">
+        <b>[{{ loop.index }}] {{ s.label }}</b>
+        <a href="/gallery?paper={{ s.pid }}">{{ s.author or '?' }} {{ s.year or '' }} ↗</a>
+      </div>
+      <a class="gal-source-title" href="/?id={{ s.pid }}">{{ s.title }}</a>
+      {% if s.doi %}<span class="muted small">DOI · {{ s.doi }}</span>{% endif %}
+      </div>
+      <div>{% if answer %}<p class="gal-finding">{{ answer.findings[loop.index0] }}</p>{% endif %}</div>
+      <div class="gal-images">
+      {% for part in s.parts %}
+        <div class="gal-image">
+          <a href="{{ part.url }}" target="_blank" rel="noopener"><img alt="{{ s.label }} · p.{{ part.page }}" src="{{ part.url }}"></a>
+          <div>
+            <a href="/reader/{{ s.pid }}?page={{ part.page }}" target="_blank" rel="noopener">PDF · p.{{ part.page }} ↗</a>
+            <a href="{{ part.url }}" target="_blank" rel="noopener">{{ _("查看大图") }} ↗</a>
+          </div>
+        </div>
+      {% endfor %}
+      </div>
+      <details><summary>{{ _("原文图注与表题") }}</summary><p>{{ s.legend }}</p></details>
+    </section>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+document.getElementById('gal-read')?.addEventListener('click', async e => {
+  const button = e.currentTarget, status = document.getElementById('gal-status');
+  button.disabled = true;
+  status.textContent = t('正在核对图表并生成解读…');
+  try {
+    const result = await window.pmApi('/api/gallery/read',
+      {items: JSON.parse(button.dataset.items), source_key: button.dataset.key});
+    if (result.ok) {
+      location.replace('/gallery/compare?reading=' + result.id);
+      return;
+    }
+    status.textContent = result.message || t('操作失败');
+  } catch {
+    status.textContent = t('操作失败');
+  }
+  button.disabled = false;
+});
+</script>
+{% endblock %}

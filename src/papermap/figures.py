@@ -74,8 +74,8 @@ FIGURE_TYPES: list[tuple[str, object, re.Pattern]] = [
         ("bar", "柱状图", r"\bbar\s?(plots?|graphs?|charts?)|histograms?"),
         ("volcano", "火山图", r"volcano|ma\s?-?plot"),
         ("enrichment", "通路 / 富集", r"enrichment|\bgsea\b|gene ontology|\bgo terms?|kegg|reactome|hallmark|pathway"),
-        ("survival", "生存曲线", r"kaplan|survival|hazard ratio|\bcox\b"),
-        ("forest", "森林图", r"forest\s?plot|odds ratio|mendelian randomi"),
+        ("survival", "生存曲线", r"kaplan|survival (?:curve|plot|probabilit)"),
+        ("forest", "森林图", r"forest[\s-]*plot"),
         ("roc", "ROC / 校准", r"\broc\b|\bauc\b|receiver operating|calibration curve|decision curve|nomogram"),
         ("trajectory", "轨迹 / 拟时序", r"trajector|pseudotime|pseudo-time|rna velocity|monocle|lineage"),
         ("network", "网络 / 细胞通讯", r"\bnetwork|ligand|receptor pair|cell-cell (communication|interaction)|cellchat|cellphonedb|circos|chord"),
@@ -97,7 +97,8 @@ def figure_types(legend: str | None) -> list[str]:
 
 @lru_cache(maxsize=8192)
 def _types(text: str) -> tuple[str, ...]:
-    return tuple(k for k, _, rx in FIGURE_TYPES if rx.search(text))
+    return tuple(k for k, label, rx in FIGURE_TYPES if rx.search(text)
+                 or (k in {"forest", "survival"} and label in text))
 
 
 TYPE_KEYS = {k for k, _, _ in FIGURE_TYPES}
