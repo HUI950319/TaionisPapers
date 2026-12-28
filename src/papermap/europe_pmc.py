@@ -5,6 +5,7 @@ import html
 import re
 from datetime import date
 
+from . import showjcr
 from .doi import normalize
 from .metadata import MetadataClient
 
@@ -66,6 +67,7 @@ class EuropePMC:
         return {
             "title": plain("title").rstrip("."), "abstract": plain("abstractText"), "pmid": pmid,
             "doi": doi, "openalex_id": None, "journal": journal.get("title") or "",
+            "journal_issns": showjcr.issns(journal.get("issn"), journal.get("essn")),
             "authors": authors[:30], "year": int(year) if re.fullmatch(r"[0-9]{4}", year) else None,
             "pub_date": hit.get("firstPublicationDate"), "is_preprint": "preprint" in types,
             "references": [], "oa_urls": [f"pmc:{pmc}"] if re.fullmatch(r"PMC\d+", pmc) else [],

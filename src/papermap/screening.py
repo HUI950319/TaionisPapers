@@ -524,7 +524,7 @@ def low_scores(registry, config, lens_id, threshold, preview=None):
 
 
 def shortlist(registry: Registry, views: list[dict], *, minimum=SHORTLIST_MIN, origin="", offset=0,
-              include_read=False) -> tuple[list[dict], bool]:
+              include_read=False, journal_ids=None) -> tuple[list[dict], bool]:
     """One small page of existing, current judgments. Never start a scoring run.
 
     A paper in multiple views gets one position and the reason from its winning
@@ -538,6 +538,8 @@ def shortlist(registry: Registry, views: list[dict], *, minimum=SHORTLIST_MIN, o
     tracking.sync_library(registry)
     seen = signals.read_candidates(registry)
     filters = tracking._origin_filter(origin) or "1"  # noqa: SLF001
+    if journal_ids is not None:
+        filters += " AND c.id IN (SELECT value FROM json_each(:journal_ids))"
     signatures = {k: v["sig"] for k, v in active.items()}
     exclude = "" if include_read or not seen else "AND c.id NOT IN (SELECT value FROM json_each(:seen))"
     # For the first K distinct papers, only the best K from each lens
@@ -565,6 +567,7 @@ def shortlist(registry: Registry, views: list[dict], *, minimum=SHORTLIST_MIN, o
         JOIN track_lens_scores s ON s.candidate_id=p.cid AND s.lens_id=p.lid
         ORDER BY p.rating DESC,p.pub_date DESC,p.score DESC,p.cid DESC
         """, {"views": json.dumps(signatures), "seen": json.dumps(list(seen)) if exclude else "[]",
+              "journal_ids": journal_ids,
               "minimum": max(SHORTLIST_MIN, minimum), "n": SHORTLIST_SIZE + 1, "offset": offset, "cap": cap})
     chosen = {r["cid"]: r for r in ranked[:SHORTLIST_SIZE]}
     rows = tracking._candidate_rows(registry, list(chosen))  # noqa: SLF001

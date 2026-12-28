@@ -75,6 +75,7 @@
         {% for c in s.candidates %}
         <article class="sig-item sig-paper {{ 'seen' if c.read }}" data-cand="{{ c.id }}">
           <small>{{ c.day }} · {{ c.journal or '—' }}{% if c.is_preprint %} · {{ _("预印本") }}{% endif %}</small>
+          {% include "_showjcr.html" %}
           <a href="/tracking?candidate={{ c.id }}#cand-{{ c.id }}">{{ c.title }}</a>
           {{ translation.title(c) }}
           {{ translation.abstract(c) }}

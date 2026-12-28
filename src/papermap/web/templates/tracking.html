@@ -26,7 +26,8 @@
   {{ translation.status(brief=true) }}
   {% if not settings.enabled %}<div class="notice">{{ _("新文献追踪已在设置中关闭，不会自动检查。") }}</div>{% endif %}
 
-  {% set scope = '&lens=' ~ (lens.id if lens else 0) ~ ('&all=1' if show_all else '') ~ ('&origin=' ~ origin if origin else '') %}
+  {% set scope_base = '&lens=' ~ (lens.id if lens else 0) ~ ('&all=1' if show_all else '') ~ ('&origin=' ~ origin if origin else '') %}
+  {% set scope = scope_base ~ journal_scope %}
   {% set focus_url = '/tracking?focus=1' ~ scope %}
   {% set score_filter = ('&min=' ~ min_score if min_score else '') %}
   <div class="tr-lensbar">
@@ -57,6 +58,41 @@
       <button type="button" class="ghost-btn" id="tr-lens-open" data-tr-init disabled>{{ _("AI 筛选") }}{% if screen.enabled %} · {{ _("已开") }}{% else %} · {{ _("已关") }}{% endif %}</button>
     </div>
   </div>
+  {% set base_journal_url = '/tracking?status=' ~ status ~ scope_base ~ score_filter ~ ('&focus=1' if focused else '') ~ ('&read=1' if include_read else '') %}
+  {% if catalog %}
+  <form class="tr-journals" method="get" action="/tracking" aria-label="{{ _('期刊筛选') }}">
+    <input type="hidden" name="status" value="{{ status }}">
+    <input type="hidden" name="lens" value="{{ lens.id if lens else 0 }}">
+    {% if min_score %}<input type="hidden" name="min" value="{{ min_score }}">{% endif %}
+    {% if origin %}<input type="hidden" name="origin" value="{{ origin }}">{% endif %}
+    {% if focused %}<input type="hidden" name="focus" value="1">{% endif %}
+    {% if include_read %}<input type="hidden" name="read" value="1">{% endif %}
+    {% if show_all %}<input type="hidden" name="all" value="1">{% endif %}
+    <div class="tr-journal-heading"><b>ShowJCR</b><small>{{ _("期刊筛选") }}</small></div>
+    <label>{{ _("最低 IF") }} · {{ catalog.year }}
+      <input type="number" name="min_if" min="0" step="any" value="{{ journal_filters.get('min_if','') }}" placeholder="{{ _('不限') }}">
+    </label>
+    <label>{{ _("JCR（任一学科）") }}
+      <select name="jcr">
+        <option value="">{{ _("不限") }}</option>
+        {% for q in ('Q1','Q2','Q3','Q4') %}<option value="{{ q }}" {{ 'selected' if journal_filters.get('jcr') == q }}>{{ q }}</option>{% endfor %}
+      </select>
+    </label>
+    {% if catalog.cas_year %}
+    <label>{{ _("中科院大类") }} · {{ catalog.cas_year }}
+      <select name="cas">
+        <option value="">{{ _("不限") }}</option>
+        {% for z in ('1','2','3','4') %}<option value="{{ z }}" {{ 'selected' if journal_filters.get('cas') == z }}>{{ z }}{{ _("区") }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <button type="submit" class="secondary">{{ _("筛选") }}</button>
+    {% if journal_filters %}<a class="small" href="{{ base_journal_url }}">{{ _("清除期刊筛选") }}</a>{% endif %}
+  </form>
+  {% elif journal_unavailable %}
+  <p class="notice">{{ _("无法读取 ShowJCR，请检查本机数据库路径和版本。") }}
+    {% if journal_filters %}<a href="{{ base_journal_url }}">{{ _("清除期刊筛选") }}</a>{% endif %}</p>
+  {% endif %}
   <nav class="tr-tabs" aria-label="{{ _('新文献') }}">
     {% if can_focus %}<a class="tr-tab tr-focus-tab {{ 'on' if focused }}" data-tr-focus {{ 'aria-current=page' if focused }} href="{{ focus_url }}{{ score_filter if min_score == 8 else '' }}"><span aria-hidden="true">✦</span> {{ _("AI 精选") }}</a>{% endif %}
     {% for k, v in statuses.items() if k != 'wanted' or counts.get(k) or status == k %}
@@ -72,8 +108,8 @@
       <a href="{{ focus_url }}{{ score_filter }}{{ '' if include_read else '&read=1' }}" data-tr-show-read>{{ _("隐藏已读") if include_read else _("显示已读") }}</a>
     </div>
   {% elif status == 'new' and folded and not offset %}<p class="tr-folded small">
-    {% if show_all %}{{ _("正在显示全部候选，包括 {n} 篇放了两周以上、各项得分都低的。", n=folded) }} <a href="/tracking?status=new&amp;lens={{ lens.id if lens else 0 }}&amp;min={{ min_score }}{% if origin %}&amp;origin={{ origin }}{% endif %}">{{ _("收起它们") }}</a>
-    {% else %}{{ _("收起了 {n} 篇：放了两周以上、各项得分都低。只是不显示，没有替你标「不感兴趣」。", n=folded) }} <a href="/tracking?status=new&amp;lens={{ lens.id if lens else 0 }}&amp;min={{ min_score }}{% if origin %}&amp;origin={{ origin }}{% endif %}&amp;all=1">{{ _("也显示") }}</a>{% endif %}</p>{% endif %}
+    {% if show_all %}{{ _("正在显示全部候选，包括 {n} 篇放了两周以上、各项得分都低的。", n=folded) }} <a href="/tracking?status=new&amp;lens={{ lens.id if lens else 0 }}&amp;min={{ min_score }}{% if origin %}&amp;origin={{ origin }}{% endif %}{{ journal_scope }}">{{ _("收起它们") }}</a>
+    {% else %}{{ _("收起了 {n} 篇：放了两周以上、各项得分都低。只是不显示，没有替你标「不感兴趣」。", n=folded) }} <a href="/tracking?status=new&amp;lens={{ lens.id if lens else 0 }}&amp;min={{ min_score }}{% if origin %}&amp;origin={{ origin }}{% endif %}&amp;all=1{{ journal_scope }}">{{ _("也显示") }}</a>{% endif %}</p>{% endif %}
   <div class="tr-body">
   <div class="tr-list">
   {% for c in items %}
@@ -91,6 +127,7 @@
     <h3 class="tr-title">{% if c.landing %}<a href="{{ c.landing }}" target="_blank" rel="noopener">{{ c.title }}</a>{% else %}{{ c.title }}{% endif %}</h3>
     {{ translation.title(c) }}
     <p class="muted small">{{ c.authors[:4]|join(', ') }}{% if c.authors|length > 4 %} {{ _("等") }}{% endif %}{% if c.journal %}{% if c.authors %} · {% endif %}<em>{{ c.journal }}</em>{% endif %}{% if c.doi %}{% if c.journal or c.authors %} · {% endif %}{{ c.doi }}{% endif %}</p>
+    {% include "_showjcr.html" %}
     {% if focused %}
     <p class="tr-why"><b>{{ _("入选理由") }}</b> {{ c.ai.reason }}{% if c.ai.matched %} <span class="muted">· {{ _("对应问题：") }}{{ c.ai.matched }}</span>{% endif %}</p>
     <div class="tr-evidence">
@@ -125,7 +162,7 @@
     </div>
   </article>
   {% else %}
-  <p class="ev-empty">{% if focused %}{{ _("本组没有符合条件的论文。可调整筛选，或点「新的」查看全部候选。") }}{% elif status == 'new' %}{{ _("暂时没有新的候选。点「立即检查」或等每天的自动检查。") }}{% else %}{{ _("这里还是空的。") }}{% endif %}</p>
+  <p class="ev-empty">{% if journal_filters %}{{ _("没有符合当前条件的文献。") }} <a href="{{ base_journal_url }}">{{ _("清除期刊筛选") }}</a>{% elif focused %}{{ _("本组没有符合条件的论文。可调整筛选，或点「新的」查看全部候选。") }}{% elif status == 'new' %}{{ _("暂时没有新的候选。点「立即检查」或等每天的自动检查。") }}{% else %}{{ _("这里还是空的。") }}{% endif %}</p>
   {% endfor %}
   {% if offset or has_next %}<nav class="tr-actions" aria-label="{{ _('新文献分页') }}">
     {% set filters = (focus_url ~ ('&read=1' if include_read else '') if focused else '/tracking?status=' ~ status ~ scope) ~ score_filter %}
@@ -255,6 +292,7 @@
     <section class="small" aria-live="polite" data-pm-result hidden>
       <b>{{ _("PubMed 命中数") }} <span data-pm-count></span></b>
       <span data-pm-ids></span>
+      <p class="muted">{{ _("预览显示原始命中数。去重、排除勘误等记录后，实际候选可能更少。") }}</p>
       <p class="err-text" data-pm-warn></p>
       <details><summary>{{ _("PubMed 实际检索式") }}</summary><div data-pm-translation></div></details>
     </section>

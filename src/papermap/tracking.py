@@ -20,7 +20,7 @@ from pathlib import Path
 import httpx
 from rapidfuzz import fuzz, process
 
-from . import discovery
+from . import discovery, showjcr
 from . import tracking_recovery as recovery
 from .doi import normalize as norm_doi
 from .europe_pmc import EuropePMC
@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS track_state (key TEXT PRIMARY KEY, value TEXT);
 # Columns added later: where "take in" sends the paper, and the translated title / abstract.
 CANDIDATE_COLUMNS = {"dest": "TEXT NOT NULL DEFAULT 'library'",  # trial (试读区) / library
                      "title_tr": "TEXT NOT NULL DEFAULT ''", "abstract_tr": "TEXT NOT NULL DEFAULT ''",
-                     "tr_sig": "TEXT", "tr_error": "TEXT"}
+                     "tr_sig": "TEXT", "tr_error": "TEXT", "journal_issns": "TEXT NOT NULL DEFAULT ''"}
 
 
 def ensure_schema(registry: Registry) -> None:
@@ -366,6 +366,7 @@ class OpenAlexSource:
             "title": (w.get("display_name") or "").strip(), "abstract": abstract,
             "pub_date": w.get("publication_date"), "year": w.get("publication_year"),
             "journal": src.get("display_name") or "",
+            "journal_issns": showjcr.issns(src.get("issn_l"), src.get("issn")),
             "authors": [((a.get("author") or {}).get("display_name") or "") for a in (w.get("authorships") or [])][:30],
             "is_preprint": w.get("type") == "preprint" or src.get("type") == "repository",
             "oa_urls": urls, "landing": loc.get("landing_page_url") or (f"https://doi.org/{norm_doi(w.get('doi'))}" if w.get("doi") else ""),
@@ -565,6 +566,7 @@ class PubMedSource:
                 "title": re.sub(r"\s+", " ", text(a.find("ArticleTitle"))).strip().rstrip("."),
                 "abstract": " ".join(parts), "pub_date": pub, "year": year,
                 "journal": text(a.find("Journal/Title")), "authors": authors[:30],
+                "journal_issns": showjcr.issns(text(a.find("Journal/ISSN")), text(cit.find("MedlineJournalInfo/ISSNLinking"))),
                 "is_preprint": "preprint" in types,
                 "oa_urls": [f"pmc:{pmc}"] if re.fullmatch(r"PMC\d+", pmc) else [],
                 "landing": f"https://doi.org/{doi}" if doi else f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
@@ -741,17 +743,18 @@ def upsert(registry: Registry, rec: dict, watch_id: int, source: str, lib: tuple
     gaps = _gap_matches(registry, f"{rec.get('title', '')} {rec.get('abstract', '')}")
     now = now_iso()
     old = find_existing(registry, rec, titles=titles)
+    issns = showjcr.issns(old["journal_issns"] if old else "", rec.get("journal_issns"))
     with registry._lock, registry.conn:  # noqa: SLF001
         if old is None:
             cur = registry.conn.execute(
                 "INSERT INTO track_candidates(doi, openalex_id, pmid, title, title_key, abstract, year, pub_date, journal, "
-                "authors_json, is_preprint, oa_urls_json, landing, lib_refs_json, gaps_json, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "authors_json, is_preprint, oa_urls_json, landing, lib_refs_json, gaps_json, created_at, updated_at, journal_issns) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (rec.get("doi"), rec.get("openalex_id"), rec.get("pmid"), rec["title"], title_key(rec["title"]),
                  rec.get("abstract") or "", rec.get("year"), rec.get("pub_date"), rec.get("journal") or "",
                  json.dumps(rec.get("authors") or [], ensure_ascii=False), int(bool(rec.get("is_preprint"))),
                  json.dumps(rec.get("oa_urls") or []), rec.get("landing") or "", json.dumps(lib_refs),
-                 json.dumps(gaps), now, now))
+                 json.dumps(gaps), now, now, issns))
             cid, new = int(cur.lastrowid), True
         else:
             cid, new = int(old["id"]), False
@@ -760,10 +763,10 @@ def upsert(registry: Registry, rec: dict, watch_id: int, source: str, lib: tuple
             registry.conn.execute(
                 "UPDATE track_candidates SET doi=COALESCE(doi, ?), openalex_id=COALESCE(openalex_id, ?), "
                 "pmid=COALESCE(pmid, ?), abstract=CASE WHEN abstract='' THEN ? ELSE abstract END, "
-                "oa_urls_json=?, lib_refs_json=?, gaps_json=?, updated_at=? WHERE id=?",
+                "oa_urls_json=?, lib_refs_json=?, gaps_json=?, updated_at=?, journal_issns=? WHERE id=?",
                 (rec.get("doi"), rec.get("openalex_id"), rec.get("pmid"), rec.get("abstract") or "",
                  json.dumps(merged_urls), json.dumps(merged_refs),
-                 json.dumps(sorted(set(json.loads(old["gaps_json"])) | set(gaps))), now, cid))
+                 json.dumps(sorted(set(json.loads(old["gaps_json"])) | set(gaps))), now, issns, cid))
         registry.conn.execute("INSERT OR IGNORE INTO track_hits(candidate_id, watch_id, source, found_at) VALUES (?,?,?,?)",
                               (cid, watch_id, source, now))
     return cid, new
@@ -1144,16 +1147,20 @@ def _origin_filter(origin: str) -> str:
     return ""
 
 
-def folded_count(registry: Registry, *, origin="") -> int:
+def folded_count(registry: Registry, *, origin="", journal_ids=None) -> int:
     ensure_schema(registry)
     sql, params = _folded(registry)
     if extra := _origin_filter(origin):
         sql = f"({sql}) AND {extra}"
+    if journal_ids is not None:
+        sql += " AND c.id IN (SELECT value FROM json_each(?))"
+        params.append(journal_ids)
     return int(registry.one(f"SELECT count(*) AS n FROM track_candidates c WHERE {sql}", tuple(params))["n"])
 
 
 def candidates(registry: Registry, status: str = "new", limit: int = 200, lens: dict | None = None,
-               min_score: float | None = None, offset: int = 0, fold: bool = False, origin: str = "") -> list[dict]:
+               min_score: float | None = None, offset: int = 0, fold: bool = False, origin: str = "",
+               journal_ids: str | None = None) -> list[dict]:
     """Candidates of one tab. With an AI screening ``lens``, sorted by that lens's score (unscored last);
     ``min_score`` then keeps only candidates scored at least that high under the lens. ``fold`` leaves out
     old low-scoring ones nobody looked at (see ``_folded``)."""
@@ -1162,6 +1169,9 @@ def candidates(registry: Registry, status: str = "new", limit: int = 200, lens: 
     where, params = ("", []) if status == "all" else ("WHERE c.status=?", [status])
     if extra := _origin_filter(origin):
         where += (" AND " if where else "WHERE ") + extra
+    if journal_ids is not None:
+        where += (" AND " if where else "WHERE ") + "c.id IN (SELECT value FROM json_each(?))"
+        params.append(journal_ids)
     if fold and status == "new":
         sql, extra = _folded(registry)
         where, params = f"{where} AND NOT ({sql})", [*params, *extra]
@@ -1246,11 +1256,14 @@ def _candidate_details(registry: Registry, rows) -> list[dict]:
     return out
 
 
-def counts(registry: Registry, *, origin="") -> dict:
+def counts(registry: Registry, *, origin="", journal_ids=None) -> dict:
     ensure_schema(registry)
     clause = _origin_filter(origin)
     where = f"WHERE {clause}" if clause else ""
-    rows = registry.query(f"SELECT status, count(*) AS n FROM track_candidates c {where} GROUP BY status")
+    if journal_ids is not None:
+        where += (" AND " if where else "WHERE ") + "c.id IN (SELECT value FROM json_each(?))"
+    rows = registry.query(f"SELECT status, count(*) AS n FROM track_candidates c {where} GROUP BY status",
+                          () if journal_ids is None else (journal_ids,))
     return {r["status"]: r["n"] for r in rows}
 
 

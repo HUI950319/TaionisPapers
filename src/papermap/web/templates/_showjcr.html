@@ -1,0 +1,21 @@
+{% if catalog and not c.is_preprint %}
+  {% if c.metrics %}
+    {% set j = c.metrics.jcr %}
+    {% set a = c.metrics.cas %}
+    <details class="tr-metrics small">
+      <summary>
+        {% if j %}<span class="badge soft">IF {{ j.factor if j.factor is not none else '—' }} · {{ catalog.year }}</span>
+        {% if j.quartiles %}<span class="badge soft">JCR {{ j.quartiles|join(' / ') }}</span>{% endif %}{% endif %}
+        {% if a and a.zone %}<span class="badge soft">{{ _("中科院大类") }} {{ a.zone }}{{ _("区") }} · {{ catalog.cas_year }}{% if a.top %} · Top{% endif %}</span>{% endif %}
+        <span class="muted">ShowJCR</span>
+      </summary>
+      <div class="muted">{{ (j or a).name }} · {{ _("按 ISSN 匹配") if c.metrics.by_issn else _("按唯一刊名匹配") }}{% if (j or a).ids %} · {{ (j or a).ids }}{% endif %}</div>
+      {% if j %}{% for category, quartile, rank in j.categories %}
+      <div>{{ category }} · {{ quartile or '—' }}{% if rank %} · {{ rank }}{% endif %}</div>
+      {% endfor %}{% endif %}
+      {% if a %}<div>{{ _("中科院大类") }} · {{ a.area or '—' }}{% if a.zone %} · {{ a.zone }}{{ _("区") }}{% endif %}</div>{% endif %}
+    </details>
+  {% elif c.journal %}
+    <span class="muted small">ShowJCR · {{ _("未匹配到唯一期刊") }}</span>
+  {% endif %}
+{% endif %}

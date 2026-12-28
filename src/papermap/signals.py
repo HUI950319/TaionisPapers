@@ -204,7 +204,7 @@ def brief(db, *, pid=0, days=7, clock="found", watch=0, include_read=False, toda
     if candidates:
         ids = tuple(c["id"] for c in candidates)
         details = {r["id"]: dict(r) for r in db.query(f"""
-            SELECT id, status, title, abstract, title_tr, abstract_tr, tr_sig
+            SELECT id, status, title, abstract, title_tr, abstract_tr, tr_sig, journal_issns
             FROM track_candidates WHERE id IN ({','.join('?' * len(ids))})""", ids)}
         candidates = [{**c, **details[c["id"]]} for c in candidates if c["id"] in details]
     return dict(**params, clock=clock, series=series[::-1], total=series[0], prior=series[1],
