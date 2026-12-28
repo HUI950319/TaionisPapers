@@ -25,6 +25,7 @@ appearance:
   language: zh-CN
   palette: green
 tracking:
+  # showjcr_db: D:/example/showjcr/data/jcr.db
   enabled: false
   model_rank: false
   translate: false
@@ -52,6 +53,27 @@ $env:PAPERMAP_CONFIG = 'E:\TaionisPapers-Data-Test\config.yaml'
 .\.venv\Scripts\python.exe -m papermap --config 'E:\TaionisPapers-Data-Test\config.yaml' reindex --force
 ```
 
+## PubMed 高级检索
+
+在「新文献」顶部打开「PubMed 高级检索」。可以直接粘贴检索式，或选择字段，输入一个词或短语，再点「加入检索式」。第二个条件开始可以选 AND、OR、NOT。每次追加会先把之前的表达式放进一对括号，复杂分组可直接编辑。字段和逻辑运算符的含义见 [PubMed 检索帮助](https://pubmed.ncbi.nlm.nih.gov/help/)。
+
+```text
+("Thyroid Neoplasms"[MeSH Terms] OR "thyroid cancer"[tiab]) AND SEER[tiab] NOT review[pt]
+```
+
+- 点「填入示例」可试用上面的检索式。「预览检索」会将检索式发送至 NCBI，显示原始命中数、最多三个 PMID 链接、服务端解析结果和提示。预览不写入候选库，不调用模型。默认预览全库，勾选回溯选项可模拟首次订阅的入库日期范围。
+- 输入名称后点「保存订阅」。PubMed 专用订阅仅请求 PubMed，不会把字段检索式发往其他来源。上限 2000 字符。本地检查括号、引号等基本格式，具体检索含义以 PubMed 解析为准。通用订阅仍使用原有的多来源语法。
+- 保存后可在「订阅」中修改检索式、停用或删除。首次检查回溯近 30 天，后续依据上次成功日期并重叠 7 天补查。预览的回溯选项只影响预览。实际检查受每次返回数量上限、文献类型排除和去重影响。开发配置关闭定时任务时，可点「立即检查」手动运行。
+
+## ShowJCR 期刊筛选
+
+在测试配置的 `tracking` 下设置 `showjcr_db`，值为本机已同步的 ShowJCR SQLite 文件绝对路径。保存后重启开发服务。无需上传数据文件或另配模型。未配置则隐藏此功能。若提示无法读取，检查路径、数据库同步状态及表结构。
+
+- 「新文献」可以同时筛选最低 IF、JCR 分区及中科院大类分区。IF 按大于等于筛选。分区按所选级别精确筛选，任一学科符合 JCR 条件就保留。三项条件之间取交集。筛选在分页前完成，适用于普通列表和 AI 精选，不改变原评分或已读状态。
+- 点击「新文献」或「科研情报」内的期刊指标可展开学科与排名。当前采用数据库最新年度的 JCR 和中科院表，年份分别显示，与论文发表年份可能不同。JCR 仅支持每个学科有独立分区列的表结构，已核验 `JCR2025` 和 `FQBJCR2025`。不会把跨学科的旧版单一分区填给各个学科。
+- 优先按 ISSN、电子 ISSN 或关联 ISSN 匹配。未提供编号时按唯一完整刊名匹配，忽略大小写及多余空格。遇到冲突不猜测。预印本不显示期刊指标。缺少所筛选的指标时不纳入结果，`<0.1` 只保证达到零下限。
+- 新版候选表增加 `journal_issns`。首次启动时自动补列，旧记录可以按唯一刊名匹配，再次命中时会补充来源提供的 ISSN。期刊指标在本机只读查询，不复制到候选数据库。更新数据文件后重新打开列表即可读取新版本。
+
 ## 首轮改动文件
 
 | 文件 | 用途 |
@@ -70,6 +92,27 @@ $env:PAPERMAP_CONFIG = 'E:\TaionisPapers-Data-Test\config.yaml'
 | [pipeline.py](../src/papermap/pipeline.py) | 将强制重建索引的选项传给图片识别。 |
 | [test_figures.py](../tests/test_figures.py) | 验证图注、裁剪和重建索引行为。 |
 | [test_tracking.py](../tests/test_tracking.py) | 验证 PubMed 题录及独立订阅的新增、查询、修改和删除。 |
+
+## 第二轮改动文件
+
+| 文件 | 用途 |
+| --- | --- |
+| [tracking.py](../src/papermap/tracking.py) | 增加 PubMed 专用订阅和检索预览，保存 ISSN，按期刊条件筛选候选及统计数量。 |
+| [europe_pmc.py](../src/papermap/europe_pmc.py) | 保留 Europe PMC 返回的印刷版和电子版 ISSN。 |
+| [showjcr.py](../src/papermap/showjcr.py) | 只读加载本机 ShowJCR，匹配期刊、分区和 IF。 |
+| [screening.py](../src/papermap/screening.py) | 在 AI 精选排序分页前应用期刊条件。 |
+| [signals.py](../src/papermap/signals.py) | 为科研情报中的候选提供期刊编号。 |
+| [tracking_routes.py](../src/papermap/web/tracking_routes.py) | 提供本机预览接口，解析并应用期刊筛选条件。 |
+| [tracking.html](../src/papermap/web/templates/tracking.html) | 提供 PubMed 高级检索对话框和 ShowJCR 筛选栏。 |
+| [tracking.js](../src/papermap/web/static/tracking.js) | 构建字段表达式，处理预览、保存与编辑订阅。 |
+| [tracking-network.css](../src/papermap/web/static/tracking-network.css) | 调整高级检索和期刊筛选的布局。 |
+| [_showjcr.html](../src/papermap/web/templates/_showjcr.html) | 在候选卡片展示同一组可展开的期刊指标。 |
+| [signals.html](../src/papermap/web/templates/signals.html) | 在科研情报中复用期刊指标。 |
+| [en.json](../src/papermap/locales/en.json) | 补充英文检索及筛选提示。 |
+| [de.json](../src/papermap/locales/de.json) | 补充德文检索及筛选提示。 |
+| [zh-TW.json](../src/papermap/locales/zh-TW.json) | 补充繁体中文检索及筛选提示。 |
+| [test_tracking.py](../tests/test_tracking.py) | 验证高级检索的来源、预览权限和订阅变更。 |
+| [test_showjcr.py](../tests/test_showjcr.py) | 用模拟数据库测试匹配、冲突、筛选、分页及缺库时的行为。 |
 
 ## 合并原作者更新
 
@@ -96,6 +139,7 @@ git merge main
 ```powershell
 $env:PAPERMAP_CONFIG = 'E:\TaionisPapers-Data-Test\config.yaml'
 .\.venv\Scripts\python.exe -m pytest -q tests/test_tracking.py tests/test_tracking_recovery.py tests/test_tracking_actions.py tests/test_figures.py tests/test_figure_refs_recard.py tests/test_ai_figures.py tests/test_mobile_gallery.py tests/test_signals.py tests/test_i18n.py
+.\.venv\Scripts\python.exe -m pytest -q tests/test_showjcr.py tests/test_screening.py tests/test_shortlist.py tests/test_source_health.py tests/test_discovery.py
 ```
 
 发布前请审查差异、提交署名和测试结果。配置文件、文献库、登录凭据和论文原件保留在本机。
