@@ -62,7 +62,7 @@
           <div class="tbl-actions small">
             <a target="_blank" rel="noopener" href="/reader/{{ g.row.id }}?page={{ part.page+1 }}">PDF · p.{{ part.page+1 }} ↗</a>
             <a download="Table-{{ index+1 }}-p{{ part.page+1 }}.png" href="{{ png }}">{{ _("下载图片") }}</a>
-            <a class="tbl-draft" href="{{ path }}.csv?revision={{ g.row.revision }}">{{ _("CSV 草稿") }}</a>
+            {% if part.ocr %}<span class="muted">OCR · PNG</span>{% else %}<a class="tbl-draft" href="{{ path }}.csv?revision={{ g.row.revision }}">{{ _("CSV 草稿") }}</a>{% endif %}
           </div>
         {% endfor %}
       </article>

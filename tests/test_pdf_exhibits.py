@@ -152,3 +152,77 @@ def test_previous_manual_crop_reference_and_explanation_survive_detector_change(
     saved = registry.one("SELECT id,x0,y0,x1,y1,explanation FROM figures")
     assert tuple(saved) == (before["id"], 63, 125, 450, 383, "keep")
     assert figures.refs(registry)[1, before["label"]] == "Review this plot"
+
+
+def test_scanned_page_ocr_only_for_image_only_pages(tmp_path, monkeypatch):
+    from papermap import pdf_exhibits as exhibits
+
+    pdf = tmp_path / "scans.pdf"
+    with pymupdf.open() as doc:
+        p = doc.new_page()
+        pix = pymupdf.Pixmap(pymupdf.csRGB, (0, 0, 600, 850), False)
+        pix.clear_with(255)
+        p.insert_image(p.rect, pixmap=pix, keep_proportion=False)
+        doc.new_page().insert_text((30, 60), "Ordinary text.")
+        doc.save(pdf)
+    calls = []
+    def scan(page):
+        calls.append(page.number)
+        return ([exhibits.Line(pymupdf.Rect(50, 320, 415, 330), "Figure 1. Survival", 9, 0),
+                 exhibits.Line(pymupdf.Rect(50, 430, 250, 445), "Table 1. Cohort", 9, 1)],
+                [pymupdf.Rect(50, 65, 520, 314)], [pymupdf.Rect(50, 460, 520, 750)])
+    monkeypatch.setattr(exhibits, "_scan", scan)
+    found, tables = exhibits.extract(pdf)
+    assert calls == [0]
+    assert found[0]["page"] == 0 and found[0]["rect"][3] < 320
+    assert tables[0]["parts"][0]["ocr"] is True
+    monkeypatch.setattr(exhibits, "_scan", lambda _: ([], [], []))
+    assert exhibits.extract(pdf) == ([], [])
+
+
+def test_table_grid_respects_grouped_headers_and_separates_numeric_cells(tmp_path, monkeypatch):
+    from papermap.pdf_exhibits import draft_rows
+
+    pdf = tmp_path / "grouped.pdf"
+    with pymupdf.open() as doc:
+        p = doc.new_page()
+        for x in (40, 140, 240, 340, 440, 540):
+            p.draw_line((x, 130 if x in (240, 440) else 100), (x, 220))
+        for y in (100, 130, 160, 190, 220):
+            p.draw_line((140 if y == 130 else 40, y), (540, y))
+        p.insert_text((50, 140), "Group")
+        p.insert_text((208, 119), "Unweighted cohort")
+        p.insert_text((415, 119), "Adjusted")
+        for y, row in [(150, ["", "HR", "P", "HR", "P"]),
+                       (180, ["Young", "2.14", "0.030", "1.21", "0.31"]),
+                       (210, ["Older", "0.82", "<0.001", "0.90", "0.46"])]:
+            for j, value in enumerate(row):
+                p.insert_text((50+100*j, y), value)
+        doc.save(pdf)
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Complete ruling should not use model-inferred columns")
+    monkeypatch.setattr(pymupdf.Page, "find_tables", unexpected)
+    rows = draft_rows(pdf, dict(page=0, rect=[36, 96, 544, 224]))
+    assert rows[0] == ["Group", "Unweighted cohort", "", "Adjusted", ""]
+    assert rows[1] == ["", "HR", "P", "HR", "P"]
+    assert rows[3] == ["Older", "0.82", "<0.001", "0.90", "0.46"]
+
+
+def test_sparse_scan_has_no_layout_region_but_ink_above_label(tmp_path, monkeypatch):
+    from papermap import pdf_exhibits as ex
+
+    pdf = tmp_path / "sparse.pdf"
+    with pymupdf.open() as src, pymupdf.open() as doc:
+        p = src.new_page(width=600, height=800)
+        p.draw_rect((60, 100, 535, 325))
+        p.draw_polyline([(70, 110), (240, 110), (240, 270), (450, 270)])
+        p.insert_text((60, 350), "Figure 1. Survival.")
+        doc.new_page(width=600, height=800).insert_image(p.rect, pixmap=p.get_pixmap())
+        doc.save(pdf)
+    label = ex.Line(pymupdf.Rect(60, 340, 185, 353), "Figure 1. Survival.", 12, 0)
+    monkeypatch.setattr(ex, "_scan", lambda _: ([label], [], []))
+    fig, = ex.find(pdf)
+    assert 92 < fig["rect"][1] <= 100 and 325 <= fig["rect"][3] < 340
+    prose = ex.Line(pymupdf.Rect(30, 35, 500, 47), "Discussion paragraph", 11, 1)
+    monkeypatch.setattr(ex, "_scan", lambda _: ([prose, label], [], []))
+    assert ex.find(pdf) == []

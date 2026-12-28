@@ -21,7 +21,7 @@ from .registry import Registry, now_iso
 
 from .pdf_exhibits import extract, find
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS paper_exhibits (

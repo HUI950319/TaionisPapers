@@ -1,7 +1,10 @@
 """Locate numbered exhibits in displayed page coordinates, without a model call."""
 from __future__ import annotations
 
+import logging
+import os
 import re
+import sys
 from pathlib import Path
 from typing import NamedTuple
 
@@ -32,7 +35,44 @@ def _lines(page):
                            max(s["size"] for s in line["spans"]), i)
 
 
-def _captions(lines):
+def _scan(page):
+    """Temporary OCR layer for image-only pages. No model downloads or PDF edits."""
+    data = Path(os.environ.get("TESSDATA_PREFIX") or Path(sys.prefix) / "share" / "tessdata")
+    if not (data / "eng.traineddata").is_file() or not hasattr(page, "get_layout"):
+        return [], [], []
+    # Limit the size of the temporary pixmap even for poster-sized pages.
+    dpi = min(175, int(72 * (5_000_000 / max(1, page.rect.get_area())) ** .5))
+    if dpi < 60:
+        return [], [], []
+    try:
+        pix = page.get_pixmap(dpi=dpi)
+        buf = pix.pdfocr_tobytes(language="eng", tessdata=str(data))
+        with pymupdf.open(stream=buf, filetype="pdf") as temp:
+            layer = temp[0]
+            layer.get_layout()
+            scale = layer.rect.torect(page.rect)
+            areas = {"picture": [], "table": []}
+            for *coords, kind in getattr(layer, "layout_information", None) or []:
+                if kind in areas and len(coords) == 4:
+                    pad = 10 if kind == "picture" else 7
+                    region = (Rect(coords) * scale + (-pad, -pad, pad, pad)) & page.rect
+                    areas[kind].append(region)
+            # OCR splits a caption at word gaps, even between the label and title.
+            lines = []
+            for ln in sorted(_lines(layer), key=lambda a: (round(a.box.y0, 0), a.box.x0)):
+                line = ln._replace(box=ln.box * scale)
+                if (lines and abs(lines[-1].box.y0 - line.box.y0) < 2
+                        and 0 <= line.box.x0 - lines[-1].box.x1 < 10):
+                    last = lines.pop()
+                    line = last._replace(box=last.box | line.box, text=last.text+" "+line.text)
+                lines.append(line)
+            return lines, areas["picture"], areas["table"]
+    except (RuntimeError, ValueError, TypeError, OSError, ImportError) as exc:
+        logging.getLogger(__name__).warning("OCR skipped on page %d: %s", page.number+1, exc)
+        return [], [], []
+
+
+def _captions(lines, *, scanned=False):
     for i, line in enumerate(lines):
         match = FIGURE.match(line.text) or TABLE.match(line.text)
         if not match:
@@ -42,7 +82,7 @@ def _captions(lines):
         # Join wrapped captions, including publishers that isolate the number.
         for nxt in lines[i+1:]:
             gap = nxt.box.y0 - box.y1
-            if gap > 15:
+            if gap > 15 or (scanned and text != label and gap > 8):
                 break
             if gap < -3 or abs(nxt.box.x0 - line.box.x0) > 18:
                 continue
@@ -59,6 +99,21 @@ def _captions(lines):
                 break
         if text != label or match.re is TABLE:
             yield match.re, label, box, text[:3000]
+
+
+def _isolated_plot(page, caption):
+    # Sparse charts can be invisible to a text-based layout model. Only use
+    # this when OCR finds no other text above the sole caption.
+    scale = min(1, 1400/max(page.rect.width, page.rect.height))
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY,
+                          clip=Rect(0, 0, page.rect.width, caption.y0-3))
+    mask = pix.samples.translate(bytes(int(v < 180) for v in range(256)))
+    area = Rect()
+    for y in range(pix.height):
+        line = mask[y*pix.stride:(y+1)*pix.stride]
+        if line.count(b"\x01") >= 2:
+            area |= Rect(line.find(b"\x01"), y, line.rfind(b"\x01")+1, y+1)
+    return [area * pymupdf.Matrix(1/scale, 1/scale)] if not area.is_empty else []
 
 
 def _art(page):
@@ -164,26 +219,38 @@ def _table_box(page, title, captions, art, rules):
 
 
 def extract(pdf: Path) -> tuple[list[dict], list[dict]]:
+    from .ocr import scan_like
+
     results, tables = {}, {}
     with pymupdf.open(pdf) as doc:
         for page in doc:
             lines = sorted(_lines(page), key=lambda ln: ln.box.y0)
-            captions = list(_captions(lines))
+            scanned = (sum(len(line.text) for line in lines) < 100
+                       and not any(FIGURE.match(line.text) or TABLE.match(line.text) for line in lines)
+                       and scan_like(page))
+            if scanned:
+                lines, pictures, grids = _scan(page)
+            captions = list(_captions(lines, scanned=scanned))
             if not captions:
                 continue
-            art = _art(page)
+            art = pictures if scanned else _art(page)
             rules = list(_rules(page)) if any(c[0] is TABLE for c in captions) else []
             siblings = [box for kind, _, box, _ in captions if kind is FIGURE]
+            if (scanned and not art and len(captions) == len(siblings) == 1
+                    and siblings[0].y0 > 40 and not any(ln.box.y1 < siblings[0].y0 for ln in lines)):
+                art = _isolated_plot(page, siblings[0])
             for kind, label, box, text in captions:
                 if kind is TABLE:
-                    rect = _table_box(page, box, captions, art, rules)
+                    rect = _table_box(page, box, captions, grids if scanned else art, rules)
                     if rect:
                         table = tables.setdefault(label.casefold(), dict(label=label, legend=text, parts=[]))
                         parts = table["parts"]
                         if not parts or (page.number == parts[-1]["page"] + 1 and
                                          re.search(r"continued|cont[.’']?d|续", text, re.I)):
-                            parts.append(dict(page=page.number, rect=rect))
+                            parts.append(dict(page=page.number, rect=rect, ocr=scanned))
                     continue
+                if scanned:
+                    label = re.sub(r"(FIGURE|Figure|Fig\.)(?=\d)", r"\1 ", label)
                 label = label.replace("Figure", "Fig.").replace("Fig ", "Fig. ")
                 if label in results:
                     continue
@@ -205,11 +272,70 @@ def find(pdf: Path) -> list[dict]:
     return extract(pdf)[0]
 
 
+def _grid_lines(rules):
+    """Group collinear ruling fragments, retaining gaps for spanning cells."""
+    edges = []
+    for pos, start, end in sorted(rules):
+        if not edges or pos - edges[-1][0] > 2:
+            edges.append((pos, []))
+        edges[-1][1].append((start, end))
+    return edges
+
+
+def _ruled_rows(page, region):
+    # Where a grid is present, use the actual dividers instead of inferring
+    # extra columns from whitespace inside confidence intervals.
+    from bisect import bisect_right
+
+    horizontal, vertical = [], []
+    for drawing in page.get_drawings():
+        r = drawing["rect"]
+        if r.height <= 2 and r.width >= 8 and region.contains(r):
+            horizontal.append((r.y0, r.x0, r.x1))
+        # Outer rules sometimes extend through the title on a continued page.
+        if (region.x0 <= r.x0 <= region.x1 and r.width <= 2
+                and min(r.y1, region.y1) - max(r.y0, region.y0) >= 5):
+            vertical.append((r.x0, r.y0, r.y1))
+    cols, rows = _grid_lines(vertical), _grid_lines(horizontal)
+    xs, ys = [a for a, _ in cols], [a for a, _ in rows]
+    if not (3 <= len(xs) <= 129 and len(ys) >= 3 and len(xs)*len(ys) <= 50000
+            and xs[-1]-xs[0] >= .7*region.width and ys[-1]-ys[0] >= .6*region.height):
+        return []
+    # A few borders on the last row alone do not establish a grid.
+    if any(sum(end-start for start, end in segs) < .5*region.height for _, segs in cols):
+        return []
+    if any(b-a < 5 for axis in (xs, ys) for a, b in zip(axis, axis[1:])):
+        return []
+    # A missing internal divider joins the cell to its left or the row above.
+    def begins(edges, index, midpoint):
+        while index and not any(a-1 <= midpoint <= b+1 for a, b in edges[index][1]):
+            index -= 1
+        return index
+
+    cells = [[[] for x in xs[1:]] for y in ys[1:]]
+    for word in page.get_text("words", clip=region):
+        x, y = (word[0]+word[2])/2, (word[1]+word[3])/2
+        if not (xs[0] <= x < xs[-1] and ys[0] <= y < ys[-1]):
+            if not re.fullmatch(r"\W*(?:continued|cont[.’']?d)\W*", word[4], re.I):
+                return []  # This grid misses part of the printed table.
+            continue
+        i, j = bisect_right(ys, y)-1, bisect_right(xs, x)-1
+        row = begins(rows, i, (xs[j]+xs[j+1])/2)
+        col = begins(cols, j, (ys[i]+ys[i+1])/2)
+        cells[row][col].append(word[4])
+    if not any(sum(bool(c) for c in row) >= 2 for row in cells):
+        return []
+    return [[" ".join(c) for c in row] for row in cells]
+
+
 def draft_rows(pdf, part):
     """A single PDF segment only. Multiple pages may have different inferred columns."""
     with pymupdf.open(pdf) as doc:
         page = doc[part["page"]]
         region = Rect(part["rect"]) * page.derotation_matrix
+        ruled = _ruled_rows(page, region)
+        if ruled:
+            return ruled
         found = page.find_tables(clip=region)
         candidates = []
         for table in found.tables:
