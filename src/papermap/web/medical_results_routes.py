@@ -8,7 +8,7 @@ from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from .. import evidence, i18n, medical_results as medical, paper_meta, showjcr
+from .. import evidence, i18n, medical_results as medical, paper_meta, seer_analysis as seer, showjcr
 from ..llm import BudgetExceeded, LLMNotConfigured
 
 
@@ -57,16 +57,30 @@ def mount_medical_results(app, config, registry, render, json_body, reader_pdf, 
         return items, catalog
 
     @app.get("/medical-results", response_class=HTMLResponse)
-    def medical_page(request: Request, ids: str = ""):
+    def medical_page(request: Request, ids: str = "", pair_page: int = 1):
         items, catalog = selection(request, ids, True)
         return render(request, "medical_results.html", items=items, fields=medical.FIELDS, states=medical.STATES,
-                      catalog=catalog)
+                      cohort_fields=medical.COHORT_FIELDS, labels={**medical.FIELDS, **medical.COHORT_FIELDS},
+                      audit=seer.analyze(registry, items, pair_page), decision_labels=seer.DECISIONS,
+                      window_labels=seer.WINDOWS, test_labels=seer.TESTS, catalog=catalog)
 
     @app.get("/medical-results.csv")
     def medical_csv(request: Request, ids: str = ""):
         items, catalog = selection(request, ids, False)
         return Response(medical.to_csv(items, catalog), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="medical-results.csv"'})
+
+    @app.post("/api/medical-results/overlap")
+    async def save_overlap(request: Request):
+        local(request)
+        body = await json_body(request)
+        try:
+            version = await run_in_threadpool(seer.adjudicate, registry, body, lambda pid: source(pid)[1])
+            return {"ok": True, "version": version}
+        except medical.Conflict as exc:
+            return problem(exc, 409)
+        except ValueError as exc:
+            return problem(exc)
 
     def review(pid, body, extract):
         paper(pid)

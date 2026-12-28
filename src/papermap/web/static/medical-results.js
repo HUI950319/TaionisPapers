@@ -93,6 +93,7 @@
     const {row, paper, preview} = current;
     const values = Object.fromEntries(new FormData(form));
     values.page = Number(values.page);
+    if (values.methods_page) values.methods_page = Number(values.methods_page);
     values.confirmed = e.submitter?.value === "confirm";
     values.revision = paper.dataset.revision;
     values.assisted_by = row.assisted_by || "";
@@ -125,6 +126,36 @@
     } finally {
       saving = false;
       for (const button of form.querySelectorAll("button")) button.disabled = false;
+    }
+  });
+
+  root.addEventListener("submit", async e => {
+    const review = e.target.closest("form[data-overlap]");
+    if (!review) return;
+    e.preventDefault();
+    const {a, b, context, version} = review.dataset;
+    const pair = review.closest(".med-pair"), verdict = pair.querySelector("[data-verdict]");
+    const status = review.querySelector('[role="status"]');
+    const payload = Object.fromEntries(new FormData(review));
+    const label = review.elements.decision.selectedOptions[0].textContent;
+    status.textContent = "";
+    for (const input of review.elements) input.disabled = true;
+    try {
+      const result = await pmApi("/api/medical-results/overlap",
+        {...payload, a:Number(a), b:Number(b), context, version:Number(version)});
+      if (!result.ok) {
+        status.textContent = result.message || t("操作失败");
+        return;
+      }
+      review.dataset.version = result.version;
+      pair.querySelector("[data-prior]")?.remove();
+      verdict.textContent = label;
+      verdict.classList.remove("stale");
+      status.textContent = t("已保存");
+    } catch {
+      status.textContent = t("操作失败");
+    } finally {
+      for (const input of review.elements) input.disabled = false;
     }
   });
 

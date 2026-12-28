@@ -4,6 +4,14 @@
 {% block content %}
 {% from "_showjcr.html" import journal with context %}
 {% set ids = items|map(attribute='paper.id')|join(',') %}
+{% macro citation(r) %}
+  <a href="#med-result-{{ r.id }}">P{{ r.number }} · R{{ r.id }}</a>
+  <a href="/reader/{{ r.paper_id }}?page={{ r.page }}" target="_blank" rel="noopener">PDF {{ r.page }} ↗</a>
+  {% if r.methods_page %}<a href="/reader/{{ r.paper_id }}?page={{ r.methods_page }}" target="_blank" rel="noopener">{{ _("方法") }} {{ r.methods_page }} ↗</a>{% endif %}
+{% endmacro %}
+{% macro field_names(keys) %}
+  {% for k in keys %}{{ labels[k] }}{% if not loop.last %} · {% endif %}{% endfor %}
+{% endmacro %}
 <div class="med-results">
   <header class="row">
     <h2>{{ _("医学结果对比") }}</h2><span class="grow"></span>
@@ -33,6 +41,12 @@
   </section>
   <div id="med-saved">
     {% if items|selectattr("rows")|list %}
+    <nav class="row med-tools" data-count-pending="{{ audit.counts.pending }}" data-count-stale="{{ audit.counts.stale }}">
+      {% for k, label in states.items() %}<span class="chip {{ k }}">{{ label }} · {{ audit.counts[k] }}</span>{% endfor %}
+      <span class="grow"></span>
+      <a href="#med-overlap">{{ _("SEER 队列对照") }} · {{ audit.total }}</a>
+      <a href="#med-hte">{{ _("治疗效应异质性与研究缺口") }} · {{ audit.groups|length }}</a>
+    </nav>
     <div class="cmp-wrap">
     <table class="cmp-table">
       <thead><tr>
@@ -44,6 +58,10 @@
         <th>{{ fields.subgroup_p }}</th>
         <th>{{ fields.database }}<br>{{ fields.cohort }}</th>
         <th>{{ _("诊断年份") }}<br>{{ fields.n }}</th>
+        <th>{{ cohort_fields.registry_release }}<br>{{ cohort_fields.registry_coverage }}</th>
+        <th>{{ cohort_fields.cancer_site }}<br>{{ cohort_fields.histology }}</th>
+        <th>{{ cohort_fields.stage }}<br>{{ cohort_fields.eligibility }}</th>
+        <th>{{ cohort_fields.time_zero }}</th>
         <th>{{ fields.exposure }}<br>{{ fields.reference }}</th>
         <th>{{ fields.model }}<br>{{ fields.adjustments }}</th>
         <th>{{ _("PDF 原文") }}</th>
@@ -52,9 +70,9 @@
       {% for item in items %}
         {% set p, number = item.paper, loop.index %}
         {% for row in item.rows %}
-        <tr>
+        <tr id="med-result-{{ row.id }}">
           <td class="sticky">
-            <a href="/?id={{ p.id }}" title="{{ p.title or '' }}">P{{ number }} · {{ p.first_author or p.title or p.id }} {{ p.year or '' }}</a>
+            <a href="/?id={{ p.id }}" title="{{ p.title or '' }}">P{{ number }} · R{{ row.id }} · {{ p.first_author or p.title or p.id }} {{ p.year or '' }}</a>
             <div><span class="chip {{ row.state }}">{{ states[row.state] }}</span></div>
             {% if item.revision %}<button class="ghost-btn" type="button" data-edit="{{ row|tojson|forceescape }}">{{ _("编辑并核对") }}</button>{% endif %}
             {% if row.assisted_by %}<div class="muted small">{{ _("模型辅助") }} · {{ row.assisted_by }}</div>{% endif %}
@@ -66,12 +84,21 @@
           <td>{{ row.subgroup_p or '—' }}</td>
           <td>{{ row.database or '—' }}<br>{{ row.cohort or '—' }}</td>
           <td>{% if row.start_year or row.end_year %}{{ row.start_year or '?' }} – {{ row.end_year or '?' }}{% else %}—{% endif %}<br>n = {{ row.n or '—' }}</td>
+          <td>{{ row.registry_release or '—' }}<br>{{ row.registry_coverage or '—' }}</td>
+          <td>{{ row.cancer_site or '—' }}<br>{{ row.histology or '—' }}</td>
+          <td>{{ row.stage or '—' }}<br>{{ row.eligibility or '—' }}</td>
+          <td>{{ row.time_zero or '—' }}</td>
           <td>{{ row.exposure or '—' }}<br>{{ row.reference or '—' }}</td>
           <td>{{ row.model or '—' }}<br>{{ row.adjustments or '—' }}</td>
           <td class="med-quote">
             {% if row.state == "stale" %}PDF {{ row.page }} · {{ row.revision[:10] }}
             {% else %}<a href="/reader/{{ p.id }}?page={{ row.page }}" target="_blank" rel="noopener">PDF {{ row.page }} ↗</a>{% endif %}
             <div>{{ row.quote }}</div>
+            {% if row.methods_quote %}
+              {% if row.state == "stale" %}{{ _("方法") }} · PDF {{ row.methods_page }}
+              {% else %}<a href="/reader/{{ p.id }}?page={{ row.methods_page }}" target="_blank" rel="noopener">{{ _("方法") }} · PDF {{ row.methods_page }} ↗</a>{% endif %}
+              <div>{{ row.methods_quote }}</div>
+            {% endif %}
           </td>
         </tr>
         {% endfor %}
@@ -80,6 +107,94 @@
     </table>
     </div>
     <p class="muted small">{{ _("CSV 包含全部已保存的结果和核对状态。PDF 更换或缺失时，原有结果会标记为待重新核对。") }}</p>
+    <p class="small">{{ _("以下分析仅使用已确认且原文版本有效的结果行。R 为结果编号，同一篇的多行结果不能当作独立队列。") }}</p>
+    <section class="card med-audit" id="med-overlap">
+      <div class="row">
+        <h3>{{ _("SEER 队列对照") }}</h3>
+        <span class="chip">{{ _("涉及论文") }} · {{ audit.seer_papers }}</span>
+        <span class="chip">{{ _("跨论文结果组合") }} · {{ audit.total }}</span>
+      </div>
+      <p class="muted small">{{ _("仅对照数据库字段标明 SEER 的不同论文。诊断起止年均计入。年份交集和字段相似性不能证明患者重复，年份错开也不能证明样本独立。") }}</p>
+      {% for pair in audit.pairs %}
+        {% set w, previous = pair.window, pair.previous %}
+        <details class="med-pair">
+          <summary>
+            <strong>P{{ pair.a.number }} · R{{ pair.a.id }} / P{{ pair.b.number }} · R{{ pair.b.id }}</strong>
+            <span>{{ window_labels[w.kind] }}</span>
+            {% if w.start %}<span>{{ w.start }} – {{ w.end }} · {{ _("共同年份数") }} {{ w.years }}</span>{% endif %}
+            <span class="chip{% if pair.outdated %} stale{% endif %}" data-verdict>
+              {% if pair.outdated %}{{ _("原记录已更新，旧判断需重审。") }}{% elif previous %}{{ decision_labels[previous.decision] }}{% else %}{{ _("待核对") }}{% endif %}
+            </span>
+          </summary>
+          <div class="med-contrast">
+            {% for r in (pair.a, pair.b) %}
+            <div>
+              <div class="row">{{ citation(r) }}</div>
+              <strong>{{ r.database }} · {{ r.start_year or '?' }} – {{ r.end_year or '?' }}</strong>
+              <p>{{ r.exposure or '—' }} / {{ r.reference or '—' }} · {{ r.endpoint }} · n = {{ r.n or '—' }}</p>
+              {% for key in ('cohort','registry_release','registry_coverage','cancer_site','histology','stage','eligibility','time_zero','subgroup') %}
+                <div><span class="muted">{{ labels[key] }}</span> · {{ r[key] or '—' }}</div>
+              {% endfor %}
+              {% if r.methods_quote %}<blockquote>{{ r.methods_quote }}</blockquote>{% endif %}
+            </div>
+            {% endfor %}
+          </div>
+          {% for k, label in [('different', _('表述不同，需核对定义')), ('missing', _('至少一方缺失')), ('match', _('录入文字一致'))] %}
+            {% if pair.reasons[k] %}<p class="small"><strong>{{ label }}</strong> · {{ field_names(pair.reasons[k]) }}</p>{% endif %}
+          {% endfor %}
+          {% if pair.outdated %}<p class="small muted" data-prior>{{ _("旧判断") }} · {{ decision_labels[previous.decision] }} · {{ previous.note }}</p>{% endif %}
+          <form data-overlap data-a="{{ pair.a.id }}" data-b="{{ pair.b.id }}" data-context="{{ pair.context }}" data-version="{{ previous.version if previous else 0 }}">
+            <label>{{ _("人工判断") }}
+              <select name="decision" required>
+                <option value="">{{ _("请选择") }}</option>
+                {% for key, label in decision_labels.items() %}<option value="{{ key }}" {% if previous and not pair.outdated and previous.decision == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+              </select>
+            </label>
+            <label>{{ _("判断依据和出处") }}<textarea name="note" required rows="2" maxlength="2000">{{ previous.note if previous and not pair.outdated else '' }}</textarea></label>
+            <button type="submit" class="secondary">{{ _("保存核对结论") }}</button>
+            <span role="status" class="small muted"></span>
+          </form>
+        </details>
+      {% else %}
+        <p class="small muted">{{ _("至少需要两篇含已确认 SEER 结果的论文。") }}</p>
+      {% endfor %}
+      {% if audit.pages > 1 %}
+        <nav class="row med-tools">
+          {% if audit.page > 1 %}<a href="/medical-results?ids={{ ids }}&amp;pair_page={{ audit.page - 1 }}#med-overlap">{{ _("上一页") }}</a>{% endif %}
+          <span>{{ audit.page }} / {{ audit.pages }}</span>
+          {% if audit.page < audit.pages %}<a href="/medical-results?ids={{ ids }}&amp;pair_page={{ audit.page + 1 }}#med-overlap">{{ _("下一页") }}</a>{% endif %}
+        </nav>
+      {% endif %}
+    </section>
+    <section class="card med-audit" id="med-hte">
+      <h3>{{ _("治疗效应异质性与研究缺口") }}</h3>
+      <p class="small muted">{{ _("按数据库、部位、治疗与参照组、修饰因素、结局和检验尺度分组。缺口只表示所选记录缺少信息，不能推断文献中尚无研究。") }}</p>
+      <p class="small muted">{{ _("只有原文明确标注、数值匹配且已填写修饰因素的交互 P 值才单列。请核对检验尺度、指征混杂及随访起点。不要按亚组显著性判断疗效差异或作出治疗建议。") }}</p>
+      {% for group in audit.groups %}
+        {% set r = group.first %}
+        <details class="med-gap">
+          <summary>
+            <strong>{{ r.exposure or '—' }} / {{ r.reference or '—' }} × {{ r.modifier or '—' }} → {{ r.endpoint }}</strong>
+            <span>{{ r.database or '—' }} · {{ r.cancer_site or '—' }} · {{ r.effect_scale or '—' }}</span>
+            {% for key, count in group.counts.items() %}<span class="chip">{{ test_labels[key] }} · {{ count }}</span>{% endfor %}
+          </summary>
+          {% for entry in group.rows %}
+            {% set result = entry.row %}
+            <div class="med-check">
+              <div class="row">{{ citation(result) }}<strong>{{ test_labels[entry.test] }}</strong></div>
+              <div>{{ fields.effect }} · {{ result.effect or '—' }}　{{ fields.ci95 }} · {{ result.ci95 or '—' }}</div>
+              <div>{{ fields.subgroup }} · {{ result.subgroup or '—' }}　{{ fields.subgroup_p }} · {{ result.subgroup_p or '—' }}　{{ fields.interaction_p }} · {{ result.interaction_p or '—' }}</div>
+              {% for key in ('interaction_test','effect_scale','time_zero','model','adjustments','confounding') %}
+                {% if result[key] %}<div><span class="muted">{{ labels[key] }}</span> · {{ result[key] }}</div>{% endif %}
+              {% endfor %}
+              {% if entry.missing %}<div class="small"><strong>{{ _("待补充或核实") }}</strong> · {{ field_names(entry.missing) }}</div>{% endif %}
+              <blockquote>{{ result.quote }}</blockquote>
+            </div>
+          {% endfor %}
+          {% if not group.topic %}<p class="small muted">{{ _("请先补全暴露、修饰因素和结局。") }}</p>{% endif %}
+        </details>
+      {% else %}<p class="small muted">{{ _("暂无可分析的已确认结果。") }}</p>{% endfor %}
+    </section>
     {% else %}
     <p class="muted">{{ _("尚未保存结果。可手动录入，或从这篇论文的 PDF 提取候选结果后逐条核对。") }}</p>
     {% endif %}
@@ -103,6 +218,16 @@
                    {% if key in ('start_year', 'end_year') %}inputmode="numeric" pattern="[1-9][0-9]{3}"{% endif %}>
           </label>
         {% endfor %}
+      </div>
+      <h4>{{ _("队列定义与分析方法（可选）") }}</h4>
+      <div class="med-grid">
+        {% for key, label in cohort_fields.items() %}
+          <label>{{ label }}<input type="text" maxlength="500" name="{{ key }}"></label>
+        {% endfor %}
+      </div>
+      <div class="med-citation">
+        <label>{{ _("方法页码") }}<input type="number" min="1" max="100000" name="methods_page"></label>
+        <label>{{ _("方法原文（可选，须与页码同时填写）") }}<textarea name="methods_quote" minlength="8" maxlength="3000" rows="2"></textarea></label>
       </div>
       <p class="muted small">{{ _("程序只核对引文和页码。请逐项与 PDF 比对，尤其注意参照组、置信区间和交互检验。") }}</p>
       <p id="med-problem" role="alert"></p>

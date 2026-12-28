@@ -21,6 +21,14 @@ FIELDS = {
     "modifier": L("效应修饰因素"), "subgroup": L("亚组"),
     "subgroup_p": L("亚组内 P 值"), "interaction_p": L("正式交互检验 P 值"),
 }
+COHORT_FIELDS = {
+    "registry_release": L("登记库版本 / 发布批次"), "registry_coverage": L("登记地区及覆盖范围"),
+    "cancer_site": L("肿瘤部位"), "histology": L("组织学类型 / 编码"),
+    "stage": L("分期及版本"), "eligibility": L("纳入和排除标准"), "time_zero": L("随访起点"),
+    "effect_scale": L("交互检验尺度"), "interaction_test": L("交互检验方法"),
+    "confounding": L("混杂控制及剩余混杂"),
+}
+EXTRA_FIELDS = (*COHORT_FIELDS, "methods_page", "methods_quote")
 STATES = {"pending": L("待核对"), "confirmed": L("已确认"), "stale": L("原文已变更或缺失")}
 MAX_ROWS = 20
 
@@ -37,6 +45,12 @@ Each row must include:
   years only, not publication or follow-up years), n (analysis sample for this result), exposure, reference,
   endpoint (required), model, adjustments, effect (measure and estimate), ci95 (95% confidence interval),
   modifier (effect modifier), subgroup, subgroup_p, interaction_p. These fields must be strings.
+- Additional strings: registry_release, registry_coverage (registries/regions), cancer_site, histology,
+  stage (include edition), eligibility, time_zero (origin for follow-up), effect_scale (explicit interaction
+  scale only), interaction_test (method only), confounding (reported controls or residual confounding).
+  Never infer interaction scale from a model or assume no residual confounding.
+- When available, support cohort details with a second verbatim passage in methods_quote, using the same
+  rules as quote, and its 1-based integer methods_page. Leave both empty if unavailable.
 Copy effect and interval from the quote. For P fields copy the exact value including any inequality. Only
 use interaction_p when the quote explicitly labels that value as a formal interaction test. Never substitute
 a subgroup P, trend P, unequal subgroup significance, or heterogeneity. Use subgroup_p only for a test within
@@ -56,11 +70,18 @@ def _row(data):
     if not isinstance(data, dict) or type(data.get("page")) is not int or not 1 <= data["page"] <= 100000:
         raise ValueError("PDF 页码无效。")
     row = {"page": data["page"]}
-    for field in (*FIELDS, "quote"):
+    for field in (*FIELDS, "quote", *COHORT_FIELDS, "methods_quote"):
         value = data.get(field, "")
-        if not isinstance(value, str) or len(value) > (3000 if field == "quote" else 500) or "\x00" in value:
+        if not isinstance(value, str) or len(value) > (3000 if field.endswith("quote") else 500) or "\x00" in value:
             raise ValueError("每个字段最多填 500 个字符，原文最多填 3000 个字符。")
-        row[field] = _clean(value)
+        if field in data or field not in EXTRA_FIELDS:
+            row[field] = _clean(value)
+    methods_page = data.get("methods_page")
+    if methods_page not in (None, "") or row.get("methods_quote"):
+        if (type(methods_page) is not int or not 1 <= methods_page <= 100000
+                or len(row.get("methods_quote", "")) < 8):
+            raise ValueError("请同时填写方法页码和至少 8 个字符的连续原文，或将两项都留空。")
+        row["methods_page"] = methods_page
     if not row["endpoint"] or len(row["quote"]) < 8:
         raise ValueError("请填写结局和至少 8 个字符的连续原文。")
     years = [row[k] for k in ("start_year", "end_year") if row[k]]
@@ -106,6 +127,10 @@ def _p_value(text):
     return re.sub(r"\s+", "", text).lstrip("=")
 
 
+def interaction_values(quote):
+    return {_p_value(m["value"]) for m in _INTERACTION.finditer(quote)}
+
+
 def _numbers(text):
     # Keep a leading minus sign, but treat a hyphen between two numbers as a range separator.
     return re.findall(r"(?<![\d.])[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?!\d|\.\d)", text)
@@ -121,8 +146,7 @@ def _ground_candidate(row):
             row[key] = ""
     if not re.search(r"95\s*[%％]", quote):
         row["ci95"] = ""
-    matches = list(_INTERACTION.finditer(quote))
-    if _p_value(row["interaction_p"]) not in {_p_value(m["value"]) for m in matches}:
+    if _p_value(row["interaction_p"]) not in interaction_values(quote):
         row["interaction_p"] = ""
     subgroup = _INTERACTION.sub("", quote)
     if not row["subgroup"] or _p_value(row["subgroup_p"]) not in {
@@ -150,6 +174,8 @@ def extract(llm, pid, path, limit, check_revision):
             continue
         if row["quote"] not in pages.get(row["page"], ""):
             continue
+        if row.get("methods_page") and row["methods_quote"] not in pages.get(row["methods_page"], ""):
+            continue
         _ground_candidate(row)
         if any(row[k] for k in ("effect", "ci95", "interaction_p", "subgroup_p")) and row not in rows:
             rows.append(row)
@@ -157,17 +183,21 @@ def extract(llm, pid, path, limit, check_revision):
             "skipped": len(res.data["rows"]) - len(rows)}
 
 
+def result_row(entry, revision):
+    row = dict(entry)
+    # Older result JSON remains readable without rewriting any existing evidence.
+    row.update(dict.fromkeys(EXTRA_FIELDS, ""))
+    row.update(json.loads(row.pop("fields_json")))
+    row["state"] = ("stale" if not revision or row["revision"] != revision else
+                    "confirmed" if row["confirmed"] else "pending")
+    return row
+
+
 def saved_rows(registry, pid, revision):
     if not registry.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='medical_results'"):
         return []
-    results = []
-    for entry in registry.query("SELECT * FROM medical_results WHERE paper_id=? ORDER BY id", (pid,)):
-        row = dict(entry)
-        row.update(json.loads(row.pop("fields_json")))
-        row["state"] = ("stale" if row["revision"] != revision else
-                        "confirmed" if row["confirmed"] else "pending")
-        results.append(row)
-    return results
+    return [result_row(entry, revision) for entry in registry.query(
+        "SELECT * FROM medical_results WHERE paper_id=? ORDER BY id", (pid,))]
 
 
 def save(registry, pid, path, data, check_revision):
@@ -180,9 +210,13 @@ def save(registry, pid, path, data, check_revision):
     pages, _ = _page_text(path, 0, row["page"])
     if row["quote"] not in pages.get(row["page"], ""):
         raise ValueError("在 PDF 的这一页没有找到这句原文，请重新查找。")
+    if row.get("methods_page"):
+        if row["methods_page"] != row["page"]:
+            pages, _ = _page_text(path, 0, row["methods_page"])
+        if row["methods_quote"] not in pages.get(row["methods_page"], ""):
+            raise ValueError("方法引文与所填 PDF 页不符，请重新核对。")
     check_revision()
-    values = (data["revision"], row["page"], row["quote"],
-              json.dumps({k: row[k] for k in FIELDS}, ensure_ascii=False), int(confirmed), now_iso())
+    fields = {k: row.get(k, "") for k in (*FIELDS, *EXTRA_FIELDS)}
     with registry.transaction() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS medical_results (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -191,6 +225,16 @@ def save(registry, pid, path, data, check_revision):
             confirmed INTEGER NOT NULL, updated_at TEXT NOT NULL, assisted_by TEXT NOT NULL,
             version INTEGER NOT NULL DEFAULT 1)""")
         db.execute("CREATE INDEX IF NOT EXISTS ix_medical_results_paper ON medical_results(paper_id)")
+        if rid and not all(k in data for k in EXTRA_FIELDS):
+            # An older client editing the same PDF must not erase newly added fields.
+            prior = db.execute("SELECT fields_json FROM medical_results WHERE paper_id=? AND id=? AND revision=?",
+                               (pid, rid, data["revision"])).fetchone()
+            if prior:
+                old = json.loads(prior["fields_json"])
+                preserve = COHORT_FIELDS if "methods_quote" in data or "methods_page" in data else EXTRA_FIELDS
+                fields.update({k: old[k] for k in preserve if k not in data and k in old})
+        values = (data["revision"], row["page"], row["quote"], json.dumps(fields, ensure_ascii=False),
+                  int(confirmed), now_iso())
         if rid:
             changed = db.execute("""UPDATE medical_results SET revision=?,page=?,quote=?,fields_json=?,
                 confirmed=?,updated_at=?,version=version+1 WHERE paper_id=? AND id=? AND version=?""",
@@ -215,7 +259,8 @@ def to_csv(items, catalog=None):
     buf = io.StringIO()
     writer = csv.writer(buf)
     header = ["paper_id", "title", "doi", "pmid", "journal", "jcr_year", "impact_factor",
-              "jcr_quartiles", "jcr_categories", "jcr_match", "id", "state", *FIELDS, "page", "quote", "revision",
+              "jcr_quartiles", "jcr_categories", "jcr_match", "id", "state", *FIELDS, *EXTRA_FIELDS,
+              "page", "quote", "revision",
               "assisted_by", "updated_at", "version"]
     writer.writerow(header)
     for item in items:
