@@ -1134,7 +1134,7 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         from ..evidence import document_revision
 
         figmod.ensure_schema(registry)
-        f = registry.one(figmod.FIGURE_ROWS + " WHERE f.id=?", (fid,))
+        f = registry.one(figmod.READING_ROWS + " WHERE f.id=?", (fid,))
         if f is None:
             if revision is not None:
                 raise ValueError(figmod.STALE_FIGURE)
@@ -1142,7 +1142,7 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         pdf = pipeline.pdf_for(f["paper_id"])
         if pdf is not None and f["revision"] != document_revision(pdf):
             figmod.sync(registry, f["paper_id"], pdf)
-            f = registry.one(figmod.FIGURE_ROWS + " WHERE f.id=? AND f.paper_id=?", (fid, f["paper_id"]))
+            f = registry.one(figmod.READING_ROWS + " WHERE f.id=? AND f.paper_id=?", (fid, f["paper_id"]))
         if not f or (revision is not None and revision != f["revision"]):
             raise ValueError(figmod.STALE_FIGURE)
         return f, pdf
@@ -1163,9 +1163,11 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         return [{"id": f["id"], "label": f["label"], "page": f["page"], "legend": f["legend"],
                  "revision": f["revision"] if pdf is not None else "", "rect": [f[k] for k in ("x0","y0","x1","y1")],
                  "explanation_html": md_html(f["explanation"]) if f["explanation"] else "",
+                 "reading_key": figmod.reading_key(f),
+                 "medical_html": md_html(figmod.reading(f, "medical", figmod.reading_key(f))) if pdf is not None else "",
                  "is_ref": (paper_id, f["label"]) in kept, "ref_note": kept.get((paper_id, f["label"]), ""),
                  "types": figmod.effective_types(f["legend"], edits.get((paper_id, f["label"])))}
-                for f in registry.query(figmod.FIGURE_ROWS + " WHERE f.paper_id=? ORDER BY f.id", (paper_id,))]
+                for f in registry.query(figmod.READING_ROWS + " WHERE f.paper_id=? ORDER BY f.id", (paper_id,))]
 
     @app.post("/api/figure/{fid}/crop")
     async def figure_crop(fid: int, request: Request):
@@ -1242,25 +1244,35 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         except ValueError as exc:
             return {"ok": False, "message": _gettext(str(exc))}
         try:
-            text = await run_in_threadpool(figmod.explain, config, registry, pipeline.llm, f, path.read_bytes())
+            text = await run_in_threadpool(figmod.explain, config, registry, pipeline.llm, f, path.read_bytes(),
+                                           mode=body.get("mode", "general"), key=body.get("reading_key"), pdf=pdf)
+        except ValueError as exc:
+            return {"ok": False, "message": _gettext(str(exc))}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"{type(exc).__name__}: {str(exc)[:240]}（当前模型可能不支持看图）"}
         return {"ok": True, "html": md_html(text)}
 
     @app.post("/api/figure/{fid}/to-notes")
     async def figure_to_notes(fid: int, request: Request):
+        from .. import figures as figmod
+
         body = await json_body(request)
+        mode = body.get("mode", "general")
         try:
-            f, _ = await run_in_threadpool(figure_row, fid, body.get("revision"))
+            f, pdf = await run_in_threadpool(figure_row, fid, body.get("revision"))
+            if mode == "medical" and pdf is None:
+                raise ValueError("找不到 PDF")
+            text = figmod.reading(f, mode, body.get("reading_key"))
         except ValueError as exc:
             return {"ok": False, "message": _gettext(str(exc))}
         row = registry.get_paper(f["paper_id"])
-        if not f["explanation"] or not row["kb_path"] or row["kb_path"].count("/") < 2:
+        if not text or not row["kb_path"] or row["kb_path"].count("/") < 2:
             return {"ok": False, "message": "还没有讲解"}
         from .. import notecards, search as _search
 
+        heading = _gettext("医学读图") if mode == "medical" else "讲解"
         notecards.append_card(library.notes_path(config.knowledge_dir, row["kb_path"]),
-                              f"## {f['label']} 讲解（p.{f['page'] + 1}）\n\n{f['explanation'].strip()}",
+                              f"## {f['label']} {heading}（p.{f['page'] + 1}）\n\n{text.strip()}",
                               row["title"] or "", config.output_language)
         background("notes-index", _search.index_notes, config.knowledge_dir, registry, f["paper_id"])
         return {"ok": True}
@@ -3395,6 +3407,10 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
     from .evidence_routes import mount_evidence
 
     mount_evidence(app, config, registry, render, csrf_token, reader_pdf, pipeline.llm)
+
+    from .medical_results_routes import mount_medical_results
+
+    mount_medical_results(app, config, registry, render, json_body, reader_pdf, pipeline.llm)
     from .study_routes import mount_study
 
     mount_study(app, config, registry, pipeline, render, csrf_token, pdf_file, reader_key, workspace_key, busy)

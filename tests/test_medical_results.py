@@ -1,0 +1,214 @@
+"""Medical reading uses a synthetic two-page PDF and the existing metered fake model."""
+
+import csv
+import io
+import json
+from html import escape
+
+import pytest
+from fastapi.testclient import TestClient
+
+from papermap import evidence, medical_results, remote_web
+from papermap.web.app import create_app
+
+from .conftest import make_pdf
+from .test_pipeline import make_pipeline
+from .test_showjcr import catalog  # noqa: F401
+from .test_web import _token
+
+QUOTE = ("Among women, the adjusted HR was 0.85 (95% CI 0.60-1.01), P = 0.06. "
+         "P for interaction = 0.40.")
+ROW = {"database": "SEER", "cohort": "Adults", "start_year": "2010", "end_year": "2019", "n": "50",
+       "exposure": "X", "reference": "Y", "endpoint": "OS", "model": "Cox", "adjustments": "age",
+       "effect": "HR 0.85", "ci95": "0.60-1.01", "modifier": "sex", "subgroup": "women",
+       "subgroup_p": "0.06", "interaction_p": "0.40", "page": 2, "quote": QUOTE}
+
+
+@pytest.fixture
+def example(config, registry, tmp_path):
+    pdf = make_pdf(tmp_path / "study.pdf", ["SEER 2010 to 2019. Adults n=50. Cox model of OS.",
+                                           "Results\n" + QUOTE + "\nIn men, HR 1.1, P < 0.04."])
+    pid = registry.create_paper(title="Study <R>", doi="10.1234/example", status="done",
+                                card_json={"key_findings": ["Card only, never a PDF quote."]})
+    revision = evidence.document_revision(pdf)
+    registry.upsert_file(revision, str(pdf), pdf.stat().st_size, pdf.stat().st_mtime, pid)
+    pipe, mock = make_pipeline(config, registry)
+    client = TestClient(create_app(config, registry, pipe), base_url="http://127.0.0.1:8765")
+    body = {"csrf": _token(client), "revision": revision}
+    return client, pid, pdf, body, mock
+
+
+def export(web, ids):
+    response = web.get(f"/medical-results.csv?ids={ids}")
+    assert response.status_code == 200 and response.content.startswith(b"\xef\xbb\xbf")
+    return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+
+
+def test_result_journal_context_and_export(example, registry, catalog):
+    web, pid, _, body, _ = example
+    registry.execute("UPDATE papers SET journal=?,meta_json=? WHERE id=?",
+                     ("Sample Clinical", json.dumps({"pmid": "31452104", "issn": "1000-0001"}), pid))
+    assert web.post(f"/api/medical-results/{pid}/save", json={**body, **ROW}).json()["ok"]
+    page = web.get(f"/medical-results?ids={pid}").text
+    assert "IF 6.7" in page and "JCR Q1" in page and "31452104" in page
+    row, = export(web, pid)
+    assert row["pmid"] == "31452104" and row["jcr_year"] == "2025" and row["impact_factor"] == "6.7"
+    assert row["jcr_quartiles"] == "Q1/Q2" and row["jcr_match"] == "ISSN"
+    assert "Area A" in row["jcr_categories"] and "Area B" in row["jcr_categories"]
+
+
+def test_manual_rows_confirm_edit_and_export(example, registry):
+    web, pid, _, body, mock = example
+    save = f"/api/medical-results/{pid}/save"
+    original = registry.get_paper(pid)["card_json"]
+    other = registry.create_paper(title="No PDF", abstract=QUOTE, status="awaiting_pdf")
+    link = f"/medical-results?ids={pid},{other}"
+    assert "医学结果对比" in web.get(f"/compare?ids={pid}").text
+    assert "这篇论文现在没有 PDF。" in web.get(link).text
+    assert not registry.one("SELECT 1 FROM sqlite_master WHERE name='medical_results'")
+    first = web.post(save, json={**body, **ROW, "confirmed": True}).json()
+    assert first["ok"] and first["version"] == 1
+    second = {**ROW, **body, "model": "Unadjusted", "adjustments": "", "cohort": "=2+3"}
+    assert web.post(save, json=second).json()["ok"]
+    rows = export(web, f"{pid},{other},{pid}")
+    assert len(rows) == 2
+    assert all(rows[0][k] == str(v) for k, v in ROW.items())
+    assert rows[0]["state"] == "confirmed" and rows[0]["revision"] == body["revision"]
+    assert rows[1]["state"] == "pending" and rows[1]["cohort"] == "'=2+3"
+    html = web.get(link).text
+    assert escape("Study <R>") in html and f"/reader/{pid}?page=2" in html
+    update = {**body, **ROW, "id": first["id"], "version": 1, "model": "M2"}
+    assert web.post(save, json=update).json()["version"] == 2
+    assert web.post(save, json=update).status_code == 409
+    row = export(web, pid)[0]
+    assert row["model"] == "M2" and row["state"] == "pending"
+    assert registry.get_paper(pid)["card_json"] == original and not mock.calls
+
+
+def test_opt_in_only_and_strict_quotation(example, registry):
+    web, pid, _, body, mock = example
+    api = f"/api/medical-results/{pid}"
+    assert web.get(f"/medical-results?ids={pid}").status_code == 200
+    assert not mock.calls
+    wrong = dict(ROW, quote=QUOTE.replace("0.85", "0.95"))
+    incorrect_page = dict(ROW, page=1)
+    mislabeled = dict(ROW, interaction_p="0.06", subgroup_p="0.40", effect="HR 1.21")
+    only_subgroup = dict(ROW, quote="In men, HR 1.1, P < 0.04.", subgroup="men", effect="HR 1.1",
+                         ci95="", subgroup_p="< 0.04", interaction_p="< 0.04")
+    mock.outputs.append(json.dumps({"rows": [ROW, wrong, incorrect_page, ROW, mislabeled, only_subgroup]}))
+    preview = web.post(api + "/extract", json=body).json()
+    assert preview["ok"] and mock.calls == 1 and preview["cost"] > 0
+    assert preview["skipped"] == 3
+    assert preview["rows"][0] == ROW
+    assert preview["rows"][1] == dict(mislabeled, interaction_p="", subgroup_p="", effect="")
+    assert preview["rows"][2] == dict(only_subgroup, interaction_p="")
+    assert "[PDF page 2]" in mock.last_messages[1]["content"] and QUOTE in mock.last_messages[1]["content"]
+    assert not export(web, pid)
+    assert registry.one("SELECT paper_id FROM llm_calls WHERE purpose='medical_results'")["paper_id"] == pid
+    for bad in (wrong, incorrect_page, dict(ROW, endpoint=""), dict(ROW, page=True), dict(ROW, page=3),
+                dict(ROW, start_year="2022"), dict(ROW, quote="Card only, never a PDF quote."),
+                dict(ROW, confirmed="false")):
+        assert web.post(api + "/save", json={**body, **bad}).status_code == 400
+    assert not export(web, pid)
+
+
+def test_stale_source_conflict_and_doi_merge(example, registry):
+    web, pid, pdf, body, mock = example
+    save = f"/api/medical-results/{pid}/save"
+    saved = web.post(save, json={**body, **ROW, "confirmed": True}).json()
+    existing = registry.create_paper(title="Merged paper", status="done")
+    registry.merge_duplicate_paper(pid, existing)
+    assert export(web, existing)[0]["state"] == "confirmed"
+    with pdf.open("ab") as f:
+        f.write(b"\n% changed file\n")
+    api = f"/api/medical-results/{existing}"
+    update = {**body, **ROW, "id": saved["id"], "version": 1, "confirmed": True}
+    assert web.post(api + "/save", json=update).status_code == 409
+    assert web.post(api + "/extract", json=body).status_code == 409
+    assert not mock.calls
+    assert export(web, existing)[0]["state"] == "stale"
+    assert "原文已变更或缺失" in web.get(f"/medical-results?ids={existing}").text
+    update["revision"] = evidence.document_revision(pdf)
+    assert web.post(api + "/save", json=update).json()["ok"]
+    assert export(web, existing)[0]["state"] == "confirmed"
+    pdf.unlink()
+    assert export(web, existing)[0]["state"] == "stale"
+    assert web.post(api + "/save", json=update).status_code == 409
+
+
+def test_local_only_csrf_and_missing_full_text(example, registry):
+    web, pid, _, body, mock = example
+    remote = {remote_web.HEADER: remote_web.SECRET}
+    for route in ("/medical-results", "/medical-results.csv"):
+        assert web.get(f"{route}?ids={pid}", headers=remote).status_code == 403
+        assert web.get(f"{route}?ids={pid}&pv=4").status_code == 400
+        assert web.get(route + "?ids=" + "9" * 80).status_code == 400
+    other = registry.create_paper(title="No PDF", abstract=QUOTE)
+    for action in ("save", "extract"):
+        api = f"/api/medical-results/{pid}/{action}"
+        assert web.post(api, json=body, headers=remote).status_code == 403
+        assert web.post(api, json={**body, "csrf": "wrong"}).status_code == 403
+        assert web.post(f"/api/medical-results/{other}/{action}", json=body).status_code == 409
+    assert not mock.calls
+
+
+def test_native_quotes_only_from_current_paper_revision(example, registry):
+    web, pid, _, body, _ = example
+    qid = evidence.create_question(registry, "Example")
+    for rev, text, source in [(body["revision"], QUOTE, "native"), ("old", "Old passage", "native"),
+                              (body["revision"], "Unverified OCR", "ocr")]:
+        evidence.add_entry(registry, qid, "", pid, 1, rev, [[1, 1, 25, 10]], text, source, "pending", "")
+    page = web.get(f"/medical-results?ids={pid}").text
+    assert f'data-page="2" data-quote="{QUOTE}"' in page
+    assert "Old passage" not in page and "Unverified OCR" not in page
+
+
+def test_partial_extraction_only_accepts_sent_pages(example, config):
+    web, pid, pdf, body, mock = example
+    config.llm["max_input_chars"] = 47
+    mock.outputs.append(json.dumps({"rows": [ROW]}))
+    result = web.post(f"/api/medical-results/{pid}/extract", json=body).json()
+    assert result["partial"] and result["rows"] == [] and result["skipped"] == 1
+    assert len(mock.last_messages[1]["content"]) <= 47
+    pages, partial = medical_results._page_text(pdf, 60000)
+    assert not partial and QUOTE in pages[2]
+
+
+def test_source_changed_during_model_call_discards_preview(example, monkeypatch):
+    web, pid, pdf, body, mock = example
+    mock.outputs.append(json.dumps({"rows": [ROW]}))
+    original = mock.create
+
+    def change(**kwargs):
+        result = original(**kwargs)
+        with pdf.open("ab") as f:
+            f.write(b"\n% source changed during extraction\n")
+        return result
+
+    monkeypatch.setattr(mock, "create", change)
+    response = web.post(f"/api/medical-results/{pid}/extract", json=body)
+    assert response.status_code == 409 and "rows" not in response.json()
+    assert mock.calls == 1 and not export(web, pid)
+
+
+def test_no_guesses_about_effect_sign_interval_level_or_interaction():
+    row = dict(ROW, quote="Women beta -0.85 (90% CI 0.60-1.01), P = 0.06. P for interaction < 0.40.",
+               effect="beta 0.85")
+    medical_results._ground_candidate(row)
+    assert not row["effect"] and not row["ci95"] and not row["interaction_p"]
+    assert row["subgroup_p"] == "0.06"
+
+
+def test_compares_selected_papers_without_allowing_cross_paper_updates(example, registry, tmp_path):
+    web, pid, _, body, mock = example
+    first = web.post(f"/api/medical-results/{pid}/save", json={**body, **ROW}).json()
+    other = registry.create_paper(title="Another study")
+    pdf = make_pdf(tmp_path / "other.pdf", ["Results for another study."])
+    revision = evidence.document_revision(pdf)
+    registry.upsert_file(revision, str(pdf), pdf.stat().st_size, pdf.stat().st_mtime, other)
+    url = f"/api/medical-results/{other}/save"
+    row = {**body, "revision": revision, "endpoint": "DFS", "quote": "Results for another study.", "page": 1}
+    assert web.post(url, json={**row, "id": first["id"], "version": 1}).status_code == 409
+    assert web.post(url, json=row).json()["ok"]
+    assert [r["endpoint"] for r in export(web, f"{other},{pid}")] == ["DFS", "OS"]
+    assert len(export(web, other)) == 1 and not mock.calls

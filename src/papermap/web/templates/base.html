@@ -178,6 +178,10 @@ try {
     <div class="lb-head">
       <strong id="lb_title"></strong><span class="grow"></span>
       <button type="button" class="ghost-btn" id="lb_ask" aria-controls="lb_chat" aria-expanded="false">{{ _("问 AI") }}</button>
+      <select class="ghost-select" id="lb_reading_mode" aria-label="{{ _("读图模式") }}">
+        <option value="general">{{ _("常规讲解") }}</option>
+        <option value="medical">{{ _("医学读图") }}</option>
+      </select>
       <button type="button" class="ghost-btn" id="lb_explain">{{ _("讲解这张图") }}</button>
       <button type="button" class="ghost-btn" id="lb_notes" hidden>{{ _("加到我的笔记") }}</button>
       {% if request.state.library_editable %}<button type="button" class="ghost-btn" id="lb_recrop">{{ _("重新框选") }}</button>{% endif %}<a class="ghost-btn" id="lb_page" href="#">{{ _("在原文中查看") }}</a>
@@ -192,7 +196,12 @@ try {
           <p class="small muted lb-types-head">{{ _("图型（按图注自动判断，点一下改正）") }}</p>
           <div class="lb-types" id="lb_types">{% for k, lbl in figure_type_options %}<button type="button" data-type="{{ k }}" aria-pressed="false">{{ _(lbl) }}</button>{% endfor %}</div>
         </div>
-        <p class="small" id="lb_legend"></p><div id="lb_expl" class="md"></div>
+        <p class="small" id="lb_legend"></p>
+        <div id="lb_medical" class="small" hidden>
+          <strong id="lb_medical_source"></strong>
+          <p class="muted">{{ _("逐面板解读 KM、森林图、RCS、竞争风险、列线图、流程图和补充图。请对照原图核实数字和比较方向。") }}</p>
+        </div>
+        <div id="lb_expl" class="md" aria-live="polite"></div>
       </div>
       <div class="lb-side lb-chat" id="lb_chat" hidden></div>
     </div>

@@ -565,6 +565,8 @@ class Registry:
             """, (paper_id, existing_id))
             self.conn.execute("UPDATE evidence_entries SET merged_from=COALESCE(merged_from,paper_id), paper_id=? "
                               "WHERE paper_id=?", (existing_id, paper_id))
+            if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='medical_results'").fetchone():
+                self.conn.execute("UPDATE medical_results SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
             self.conn.execute("UPDATE files SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
             self.conn.execute("UPDATE update_cards SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
             if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='gap_hits'").fetchone():

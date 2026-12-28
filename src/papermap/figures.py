@@ -3,6 +3,7 @@ from the page render (works for vector figures too), explained by a vision model
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from functools import lru_cache
@@ -49,6 +50,10 @@ CREATE TABLE IF NOT EXISTS figure_type_edits (
 CREATE TABLE IF NOT EXISTS figure_history (
     id INTEGER PRIMARY KEY, paper_id INTEGER NOT NULL, revision TEXT NOT NULL, label TEXT NOT NULL,
     explanation TEXT, model TEXT, UNIQUE(paper_id, revision, label)
+);
+CREATE TABLE IF NOT EXISTS medical_figure_readings (
+    paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE, figure_id INTEGER NOT NULL,
+    source_key TEXT NOT NULL, explanation TEXT NOT NULL, model TEXT, PRIMARY KEY (paper_id, figure_id)
 );
 """
 
@@ -144,6 +149,9 @@ def set_ref(registry: Registry, paper_id: int, label: str, on: bool, note: str |
 
 
 FIGURE_ROWS = "SELECT f.*, s.signature AS revision FROM figures f JOIN figures_state s ON s.paper_id=f.paper_id"
+READING_ROWS = ("SELECT f.*, m.source_key AS medical_key, m.explanation AS medical_reading "
+                f"FROM ({FIGURE_ROWS}) f LEFT JOIN medical_figure_readings m "
+                "ON m.paper_id=f.paper_id AND m.figure_id=f.id")
 STALE_FIGURE = "图表已更新，请刷新页面后重新打开。"
 
 
@@ -221,7 +229,6 @@ def image(pdf: Path, fig, cache_dir: Path, scale: float = 2.0) -> Path:
     revision = fig["revision"]
     if document_revision(pdf) != revision:
         raise ValueError(STALE_FIGURE)
-    import hashlib
     bounds = tuple(fig[k] for k in ("page", "x0", "y0", "x1", "y1"))
     crop_key = hashlib.sha256(repr(bounds).encode()).hexdigest()[:16]
     out = cache_dir / str(fig["paper_id"]) / revision / f"{fig['id']}-{scale}-{crop_key}.png"
@@ -283,10 +290,54 @@ You see the figure image and its legend. Explain it in Markdown:
 Use only what is visible in the image and legend; if something is unreadable, say so. Keep gene and software names in English. Write in Simplified Chinese."""
 
 
-def explain(config: Config, registry: Registry, llm: LLMClient, fig, png: bytes) -> str:
+def reading_key(fig) -> str:
+    """A new crop or corrected caption can change the source without changing the PDF."""
+    source = tuple(fig[k] for k in ("paper_id", "id", "revision", "label", "page", "x0", "y0", "x1", "y1", "legend"))
+    return hashlib.sha256(repr(source).encode()).hexdigest()
+
+
+def _validate_reading(fig, mode: str, key: str | None) -> None:
+    if mode not in ("general", "medical"):
+        raise ValueError("未知的读图模式。")
+    if (mode == "medical" or key is not None) and reading_key(fig) != key:
+        raise ValueError(STALE_FIGURE)
+
+
+def reading(fig, mode: str, key: str | None) -> str:
+    _validate_reading(fig, mode, key)
+    if mode == "general":
+        return fig["explanation"] or ""
+    return fig["medical_reading"] if key == fig["medical_key"] else ""
+
+
+def _check_source(current, pdf: Path | None, key: str | None) -> None:
+    if (not current or reading_key(current) != key or not pdf or not pdf.is_file()
+            or document_revision(pdf) != current["revision"]):
+        raise ValueError(STALE_FIGURE)
+
+
+def explain(config: Config, registry: Registry, llm: LLMClient, fig, png: bytes, *,
+            mode: str = "general", key: str | None = None, pdf: Path | None = None) -> str:
+    _validate_reading(fig, mode, key)
     p = registry.get_paper(fig["paper_id"])
-    user = f"Paper: {p['title']}\nFigure: {fig['label']}\nLegend: {fig['legend']}"
-    res = llm.chat_text(EXPLAIN, user, purpose="figure", paper_id=fig["paper_id"], max_tokens=2500, images=[png])
+    prompt, label = EXPLAIN, fig["label"]
+    if mode == "medical":
+        from .extract import load_prompt
+        from .i18n import prose_language
+
+        _check_source(registry.one(FIGURE_ROWS + " WHERE f.id=?", (fig["id"],)), pdf, key)
+        prompt = load_prompt("medical_figure_v1").replace("{language}", prose_language(config))
+        label += f" (PDF p.{fig['page'] + 1})"
+    user = f"Paper: {p['title']}\nFigure: {label}\nLegend: {fig['legend']}"
+    res = llm.chat_text(prompt, user, purpose="figure", paper_id=fig["paper_id"], max_tokens=2500, images=[png])
+    if mode == "medical":
+        with registry.transaction() as db:
+            current = db.execute(FIGURE_ROWS + " WHERE f.id=?", (fig["id"],)).fetchone()
+            _check_source(current, pdf, key)
+            db.execute("INSERT OR REPLACE INTO medical_figure_readings "
+                       "(paper_id,figure_id,source_key,explanation,model) VALUES (?,?,?,?,?)",
+                       (fig["paper_id"], fig["id"], key, res.raw, res.model))
+        return res.raw
     updated = registry.execute("UPDATE figures SET explanation=?, model=? WHERE id=? AND paper_id=? AND page=? "
                                "AND x0=? AND y0=? AND x1=? AND y1=? AND EXISTS (SELECT 1 FROM figures_state WHERE paper_id=? AND signature=?)",
                                (res.raw, res.model, fig["id"], fig["paper_id"], fig["page"], *(fig[k] for k in ("x0","y0","x1","y1")), fig["paper_id"], fig["revision"]))

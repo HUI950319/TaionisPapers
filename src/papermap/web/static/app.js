@@ -1236,18 +1236,35 @@
   const lb = document.getElementById("lightbox");
   const lbAsk = document.getElementById("lb_ask"), lbChat = document.getElementById("lb_chat");
   const lbExplain = document.getElementById("lb_explain"), lbClose = document.getElementById("lb_close");
+  const lbMode = document.getElementById("lb_reading_mode"), lbMedical = document.getElementById("lb_medical");
   let lbFig = null, lbOpener = null, detailsRequest = null, verifiedFigure = null;
   const hasRevision = f => typeof f.revision === "string" && /^[a-f0-9]{64}$/i.test(f.revision);
-  const figureImage = (f, scale) => `/api/figure/${f.id}.png?scale=${scale}&crop=1`
+  const figureImage = (f, scale) => `/api/figure/${f.id}.png?scale=${scale}&crop=${f.reading_key || 1}`
     + (hasRevision(f) ? "&revision=" + encodeURIComponent(f.revision) : "");
+  function paintReading(f) {
+    const medical = lbMode.value === "medical";
+    const saved = f === verifiedFigure && f.medical_html;
+    lbMode.options[1].textContent = t("医学读图") + (saved ? " · " + t("已保存") : "");
+    lbExplain.textContent = medical ? (saved ? t("重新生成医学解读") : t("生成医学解读")) : t("讲解这张图");
+    lbMedical.hidden = !medical;
+    document.getElementById("lb_medical_source").textContent = `${f.label} · PDF p.${f.page + 1}`;
+    const html = medical ? saved : f.explanation_html;
+    document.getElementById("lb_expl").innerHTML = html || "";
+    document.getElementById("lb_notes").hidden = !html || lbExplain.disabled;
+  }
+  if (lbMode) lbMode.onchange = () => {
+    if (!lbFig) return;
+    figureChat(false);
+    paintReading(lbFig);
+    if (!lbMedical.hidden) lbMedical.scrollIntoView({block: "start"});
+  };
   function paintFigure(f) {
     document.getElementById("lb_title").textContent = f.label + (f.paper ? " · " + f.paper : "");
     const image = document.getElementById("lb_img");
     image.alt = f.label;
     image.src = figureImage(f, 2);
     document.getElementById("lb_legend").textContent = f.legend || "";
-    document.getElementById("lb_expl").innerHTML = f.explanation_html || "";
-    document.getElementById("lb_notes").hidden = !f.explanation_html;
+    paintReading(f);
     document.getElementById("lb_page").href = `/reader/${f.paper_id}?page=${f.page + 1}`;
     paintRef(f);
   }
@@ -1340,7 +1357,8 @@
     if (lb.hidden) lbOpener = document.activeElement;
     figureChat(false);
     lbFig = { ...f }; detailsRequest = verifiedFigure = null;
-    lbAsk.disabled = lbExplain.disabled = false;
+    lbMode.value = "general";
+    lbAsk.disabled = lbExplain.disabled = lbMode.disabled = false;
     paintFigure(lbFig); lb.hidden = false;
     if (continueChat) askFigure();
     else { lbAsk.focus({ preventScroll: true }); fullFigure(lbFig).catch(() => {}); }
@@ -1411,17 +1429,25 @@
   if (lbExplain) lbExplain.onclick = async () => {
     const f = lbFig;
     if (!f) return;
-    figureChat(false); lbExplain.disabled = true;
+    figureChat(false); lbExplain.disabled = lbMode.disabled = true;
+    lbNotes.hidden = true;
     try {
       await fullFigure(f);
       if (f !== lbFig) return;
+      const mode = lbMode.value, key = f.reading_key;
       document.getElementById("lb_expl").innerHTML = `<p class="job-line"><span class="spinner"></span>${t("模型正在看图…")}</p>`;
-      const j = await api(`/api/figure/${f.id}/explain`, { revision: f.revision });
-      if (f !== lbFig) return;
-      if (j.ok) f.explanation_html = j.html;
+      if (mode === "medical") lbMedical.scrollIntoView({block: "start"});
+      const j = await api(`/api/figure/${f.id}/explain`, { revision: f.revision, mode, reading_key: key });
+      if (f !== lbFig || key !== f.reading_key) return;
+      if (j.ok) f[mode === "medical" ? "medical_html" : "explanation_html"] = j.html;
+      else if (mode === "medical") {
+        // A changed crop or PDF can invalidate a previously displayed reading too.
+        verifiedFigure = null;
+        await fullFigure(f);
+      }
     } catch (err) { if (f === lbFig) toast(err.message || t("网络错误")); }
     finally {
-      if (f === lbFig) { lbExplain.disabled = false; paintFigure(f); }
+      if (f === lbFig) { lbExplain.disabled = lbMode.disabled = false; paintReading(f); }
     }
   };
   const lbNotes = document.getElementById("lb_notes");
@@ -1430,7 +1456,8 @@
     if (!f) return;
     try {
       await fullFigure(f);
-      if (f === lbFig && (await api(`/api/figure/${f.id}/to-notes`, { revision: f.revision })).ok)
+      const body = { revision: f.revision, mode: lbMode.value, reading_key: f.reading_key };
+      if (f === lbFig && (await api(`/api/figure/${f.id}/to-notes`, body)).ok)
         toast(t("已加到这篇论文的「我的笔记」"));
     } catch (err) { if (f === lbFig) toast(err.message || t("网络错误")); }
   };

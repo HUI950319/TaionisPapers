@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}{{ _("医学结果对比") }} - Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-results.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+{% from "_showjcr.html" import journal with context %}
+{% set ids = items|map(attribute='paper.id')|join(',') %}
+<div class="med-results">
+  <header class="row">
+    <h2>{{ _("医学结果对比") }}</h2><span class="grow"></span>
+    <a class="ghost-btn" href="/compare?ids={{ ids }}">{{ _("论文对比") }}</a>
+    <a class="ghost-btn" id="med-csv" href="/medical-results.csv?ids={{ ids }}" download="medical-results.csv">{{ _("导出 CSV") }}</a>
+  </header>
+  <p class="muted small">{{ _("每行只记录一个队列、比较、结局和模型。未报告的字段留空。亚组内 P 值不能代替正式交互检验。") }}</p>
+  <section class="card med-papers">
+    {% for item in items %}
+    {% set p = item.paper %}
+    <div class="med-paper" data-pid="{{ p.id }}" data-revision="{{ item.revision }}">
+      <div class="row">
+        <a class="grow med-title" href="/?id={{ p.id }}">P{{ loop.index }} · {{ p.title or p.doi or p.id }}</a>
+        {% if item.revision %}
+        <a class="ghost-btn" href="/reader/{{ p.id }}" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>
+        <button type="button" class="secondary" data-new>{{ _("手动录入") }}</button>
+        <button type="button" data-extract>{{ _("提取候选结果") }}</button>
+        {% else %}<span class="muted">{{ _("这篇论文现在没有 PDF。") }}</span>{% endif %}
+      </div>
+      <div class="muted small">{{ p.journal or '' }} {{ p.year or '' }} {{ journal(p) }}
+        {% if p.pmid %} · PMID {{ p.pmid }}{% endif %}{% if p.doi %} · DOI {{ p.doi }}{% endif %}
+      </div>
+      <template>{% for q in item.quotes %}<option data-page="{{ q.page + 1 }}" data-quote="{{ q.quote }}">PDF {{ q.page + 1 }} · {{ q.quote|truncate(90) }}</option>{% endfor %}</template>
+      <div class="med-preview" aria-live="polite"></div>
+    </div>
+    {% endfor %}
+  </section>
+  <div id="med-saved">
+    {% if items|selectattr("rows")|list %}
+    <div class="cmp-wrap">
+    <table class="cmp-table">
+      <thead><tr>
+        <th class="sticky">{{ _("论文") }}</th>
+        <th>{{ fields.endpoint }}</th>
+        <th>{{ fields.effect }}<br>{{ fields.ci95 }}</th>
+        <th>{{ fields.modifier }}<br>{{ fields.subgroup }}</th>
+        <th>{{ fields.interaction_p }}</th>
+        <th>{{ fields.subgroup_p }}</th>
+        <th>{{ fields.database }}<br>{{ fields.cohort }}</th>
+        <th>{{ _("诊断年份") }}<br>{{ fields.n }}</th>
+        <th>{{ fields.exposure }}<br>{{ fields.reference }}</th>
+        <th>{{ fields.model }}<br>{{ fields.adjustments }}</th>
+        <th>{{ _("PDF 原文") }}</th>
+      </tr></thead>
+      <tbody>
+      {% for item in items %}
+        {% set p, number = item.paper, loop.index %}
+        {% for row in item.rows %}
+        <tr>
+          <td class="sticky">
+            <a href="/?id={{ p.id }}" title="{{ p.title or '' }}">P{{ number }} · {{ p.first_author or p.title or p.id }} {{ p.year or '' }}</a>
+            <div><span class="chip {{ row.state }}">{{ states[row.state] }}</span></div>
+            {% if item.revision %}<button class="ghost-btn" type="button" data-edit="{{ row|tojson|forceescape }}">{{ _("编辑并核对") }}</button>{% endif %}
+            {% if row.assisted_by %}<div class="muted small">{{ _("模型辅助") }} · {{ row.assisted_by }}</div>{% endif %}
+          </td>
+          <td>{{ row.endpoint }}</td>
+          <td><strong>{{ row.effect or '—' }}</strong><br>{{ row.ci95 or '—' }}</td>
+          <td>{{ row.modifier or '—' }}<br>{{ row.subgroup or '—' }}</td>
+          <td><strong>{{ row.interaction_p or '—' }}</strong></td>
+          <td>{{ row.subgroup_p or '—' }}</td>
+          <td>{{ row.database or '—' }}<br>{{ row.cohort or '—' }}</td>
+          <td>{% if row.start_year or row.end_year %}{{ row.start_year or '?' }} – {{ row.end_year or '?' }}{% else %}—{% endif %}<br>n = {{ row.n or '—' }}</td>
+          <td>{{ row.exposure or '—' }}<br>{{ row.reference or '—' }}</td>
+          <td>{{ row.model or '—' }}<br>{{ row.adjustments or '—' }}</td>
+          <td class="med-quote">
+            {% if row.state == "stale" %}PDF {{ row.page }} · {{ row.revision[:10] }}
+            {% else %}<a href="/reader/{{ p.id }}?page={{ row.page }}" target="_blank" rel="noopener">PDF {{ row.page }} ↗</a>{% endif %}
+            <div>{{ row.quote }}</div>
+          </td>
+        </tr>
+        {% endfor %}
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <p class="muted small">{{ _("CSV 包含全部已保存的结果和核对状态。PDF 更换或缺失时，原有结果会标记为待重新核对。") }}</p>
+    {% else %}
+    <p class="muted">{{ _("尚未保存结果。可手动录入，或从这篇论文的 PDF 提取候选结果后逐条核对。") }}</p>
+    {% endif %}
+  </div>
+
+  <dialog id="med-editor" aria-labelledby="med-editor-title">
+    <form>
+      <div class="row"><h3 id="med-editor-title" class="grow"></h3>
+        <a class="ghost-btn" id="med-source" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>
+      </div>
+      <p class="notice" hidden id="med-stale">{{ _("原文版本已变更。保存前请在当前 PDF 中重新核对页码、引文和全部结果。") }}</p>
+      <label id="med-quotes">{{ _("从本篇证据笔记选择原文") }}<select><option value="">{{ _("请选择") }}</option></select></label>
+      <div class="med-citation">
+        <label>{{ _("PDF 页码") }}<input type="number" min="1" max="100000" required name="page"></label>
+        <label>{{ _("连续原文（至少 8 个字符）") }}<textarea name="quote" minlength="8" maxlength="3000" required rows="3"></textarea></label>
+      </div>
+      <div class="med-grid">
+        {% for key, label in fields.items() %}
+          <label>{{ label }}{% if key == 'endpoint' %} *{% endif %}
+            <input type="text" maxlength="500" name="{{ key }}" {% if key == 'endpoint' %}required{% endif %}
+                   {% if key in ('start_year', 'end_year') %}inputmode="numeric" pattern="[1-9][0-9]{3}"{% endif %}>
+          </label>
+        {% endfor %}
+      </div>
+      <p class="muted small">{{ _("程序只核对引文和页码。请逐项与 PDF 比对，尤其注意参照组、置信区间和交互检验。") }}</p>
+      <p id="med-problem" role="alert"></p>
+      <div class="row">
+        <button type="button" data-close class="secondary">{{ _("取消") }}</button><span class="grow"></span>
+        <button type="submit" class="secondary">{{ _("保存为待核对") }}</button>
+        <button type="submit" value="confirm">{{ _("已逐项核对，确认保存") }}</button>
+      </div>
+    </form>
+  </dialog>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-results.js?v={{ static_v }}"></script>{% endblock %}

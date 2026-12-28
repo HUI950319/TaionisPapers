@@ -17,6 +17,7 @@
     <div class="title-row">
       <button type="button" class="icon-btn list-toggle" data-action="toggle-list" aria-controls="paper-list-pane" aria-expanded="true" aria-label="{{ _("收起论文列表") }}" title="{{ _("收起论文列表") }}"><span class="list-chevron" aria-hidden="true">‹</span><span class="list-caption">{{ _("展开论文列表") }}</span></button>
       <h1 title="{{ p.title }}">{{ p.title or _("(无标题)") }}</h1>
+      {% if has_pdf and p.status != 'ignored' and not request.state.remote %}<a class="ghost-btn" href="/medical-results?ids={{ p.id }}">{{ _("医学结果对比") }}</a>{% endif %}
       <button type="button" class="star-btn {{ 'on' if p.starred }}" data-star="{{ 1 if p.starred else 0 }}" title="{{ _("星标") }}">{{ '★' if p.starred else '☆' }}</button>
       {% if p.status != 'ignored' %}<button type="button" class="ghost-btn" data-action="edit-meta" title="{{ _("修改题目、作者、年份、期刊、DOI 等信息；你改过的地方以后不会被自动覆盖") }}">✎ {{ _("编辑信息") }}</button>{% endif %}
       <button type="button" class="ghost-btn" data-action="jot" title="{{ _("记一条随笔：不只关于这篇论文的想法，会自动带上这篇的链接（⇧⌘J）") }}">✎ {{ _("随笔") }}</button>

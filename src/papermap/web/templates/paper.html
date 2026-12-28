@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ p.title }} - Taionis Papers{% endblock %}
 {% block content %}
+{% if not request.state.remote %}<a class="ghost-btn" href="/medical-results?ids={{ p.id }}">{{ _("医学结果对比") }}</a>{% endif %}
 <p><a href="/">{{ _("← 返回列表") }}</a> · <span class="chip {{ p.status }}">{{ p.status }}</span>
 {% if p.status_detail %}<span class="muted">{{ p.status_detail }}</span>{% endif %}</p>
 {% if p.status == 'done' %}<p>{% if request.state.remote %}<a class="ghost-btn" href="/meetings?paper={{ p.id }}">{{ _("讨论这篇论文") }}</a>{% else %}<a class="ghost-btn" href="/?id={{ p.id }}&amp;chat=1">✦ {{ _("问 AI") }}</a>{% endif %}</p>{% endif %}
