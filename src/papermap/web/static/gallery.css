@@ -170,10 +170,10 @@
 .gal-source summary { color:var(--muted); cursor:pointer; }
 .gal-source details p { margin:8px 0; }
 @container (max-width:680px) {
-  .gal-head { flex-wrap:wrap; }
+  .gal-head { position:relative; flex-wrap:wrap; }
   .gal-tools select[name=category] { max-width:none; }
-  .gal-history { order:1; margin:0; }
-  .gal-history > div { left:0; right:auto; }
+  .gal-history { position:static; order:1; margin-left:auto; }
+  .gal-history > div { width:min(320px,100%); }
   .gal-history + .gal-views { margin-left:auto; }
   .gal-selection { padding:7px 9px; }
   .gal-selection > button { padding:5px 9px; }
@@ -232,8 +232,9 @@
 @container (max-width:680px) {
   .gallery[data-view=list] .gal-item { display:flex; align-items:stretch; }
   .gallery[data-view=list] .gal-actions { border-top:1px solid var(--gal-line); }
-  .gal-tabs { flex-wrap:wrap; column-gap:14px; row-gap:0; }
-  .gal-tabs a { padding:6px 0; }
+  .gal-tabs { flex-wrap:wrap; gap:0 10px; }
+  .gal-tabs a { padding:6px 0; gap:4px; }
+  .gal-tabs b { padding:1px 4px; }
   .gal-picked { flex-basis:100%; }
   .gal-selection { gap:6px; }
   .gal-selection > button { font-size:12px; }
