@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_gallery_actions.html" import actions with context %}
 {% block title %}{{ _("图表对比") }} - Taionis Papers{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/gallery.css?v={{ static_v }}">{% endblock %}
 {% block content %}
@@ -10,6 +11,7 @@
   <header class="gal-head">
     <h2>{{ _("跨论文对比") if cross else _("联合解读") }}</h2>
     <span class="gal-total">{{ sources|map(attribute='pid')|unique|list|length }} {{ _("篇论文") }} · {{ sources|length }} {{ _("项") }}</span>
+    <button type="button" id="gal-export" data-items="{{ refs|tojson|forceescape }}" data-key="{{ source_key }}" data-reading="{{ saved.id if saved else 0 }}">{{ _("导出 Word / PPT") }}</button>
   </header>
   {% if answer %}
   <section class="gal-insights">
@@ -42,6 +44,7 @@
       </div>
       <a class="gal-source-title" href="/?id={{ s.pid }}">{{ s.title }}</a>
       {% if s.doi %}<span class="muted small">DOI · {{ s.doi }}</span>{% endif %}
+      {{ actions(s.ref, (s.author or '?') ~ ' ' ~ (s.year or '') ~ ' · ' ~ s.label, s.mark) }}
       </div>
       <div>{% if answer %}<p class="gal-finding">{{ answer.findings[loop.index0] }}</p>{% endif %}</div>
       <div class="gal-images">
@@ -59,10 +62,12 @@
     </section>
     {% endfor %}
   </div>
+  {% include "_gallery_dialogs.html" %}
   {% endif %}
 </div>
 {% endblock %}
 {% block scripts %}
+{% if not problem %}<script src="/static/gallery_actions.js?v={{ static_v }}"></script>{% endif %}
 <script>
 document.getElementById('gal-read')?.addEventListener('click', async e => {
   const button = e.currentTarget, status = document.getElementById('gal-status');

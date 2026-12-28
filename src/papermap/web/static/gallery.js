@@ -3,6 +3,7 @@ const gallery = document.querySelector('.gallery');
 // Keep a shortlist while switching papers, categories and pages in this tab.
 const boxes = [...gallery.querySelectorAll('.gal-check input')];
 const compare = document.getElementById('gal-compare');
+const exporter = document.getElementById('gal-export');
 const clear = document.getElementById('gal-clear');
 const tray = gallery.querySelector('.gal-picked');
 const hint = tray.firstElementChild;
@@ -19,6 +20,8 @@ function paint() {
     box.closest('.gal-item').classList.toggle('is-picked', box.checked);
   });
   compare.disabled = selected.size < 2;
+  exporter.disabled = !selected.size;
+  exporter.dataset.items = JSON.stringify([...selected.keys()]);
   compare.querySelector('span').textContent = selected.size;
   clear.hidden = selected.size === 0;
   tray.replaceChildren();

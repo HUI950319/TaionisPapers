@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_gallery_actions.html" import actions with context %}
 {% from "_icons.html" import icon %}
 {% block title %}{{ _("图表库") }} - Taionis Papers{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/gallery.css?v={{ static_v }}">{% endblock %}
@@ -31,10 +32,10 @@
     </div>
   </header>
   <nav class="gal-tabs" aria-label="{{ _('图表类型') }}">
-    {% for key,label in [('all',_('全部')),('figures',_('图片')),('tables',_('表格')),('refs',_('我的参考图'))] %}
+    {% for key,label in [('all',_('全部')),('figures',_('图片')),('tables',_('表格')),('favorites',_('收藏')),('annotated',_('批注')),('refs',_('我的参考图'))] %}
     <a href="{{ link(tab=key) }}" {% if p.tab==key %}aria-current="page"{% endif %}>
       {% if key=='refs' %}<span aria-hidden="true">☆</span>{% endif %}{{ label }}
-      <b data-count="{{ counts[key] }}" {% if key=="refs" %}id="gal-ref-count"{% endif %}>{{ counts[key] }}</b>
+      <b data-tab-count="{{ key }}" data-count="{{ counts[key] }}" {% if key=="refs" %}id="gal-ref-count"{% endif %}>{{ counts[key] }}</b>
     </a>
     {% endfor %}
   </nav>
@@ -87,9 +88,10 @@
   </form>
   <div class="gal-selection">
     <div class="gal-picked" aria-live="polite">
-      <span class="muted small">{{ _("勾选 2 至 6 张图表，可跨论文选择") }}</span>
+      <span class="muted small">{{ _("勾选图表导出，选 2 至 6 项可对比") }}</span>
     </div>
     <button type="button" class="secondary" id="gal-clear" hidden>{{ _("清空") }}</button>
+    <button type="button" class="secondary" id="gal-export" disabled>{{ _("导出 Word / PPT") }}</button>
     <button type="button" id="gal-compare" disabled>{{ _("对比与解读") }} <span>0</span></button>
   </div>
   {% if selected %}
@@ -115,7 +117,7 @@
       </div>
     </section>
   {% else %}
-    <p class="gal-empty">{% if p.tab=='refs' and not filtered %}{{ _("还没有参考图。打开任意一张图，点「收藏为参考图」。") }}{% elif filtered %}{{ _("没有符合筛选条件的图表。") }}{% else %}{{ _("当前视图暂无图表。") }}{% endif %}</p>
+    <p class="gal-empty">{% if p.tab=='favorites' and not filtered %}{{ _("点击图片或表格下方的「收藏」，即可在这里查看。") }}{% elif p.tab=='annotated' and not filtered %}{{ _("写下批注后，相关图表会显示在这里。") }}{% elif p.tab=='refs' and not filtered %}{{ _("还没有参考图。打开任意一张图，点「收藏为参考图」。") }}{% elif filtered %}{{ _("没有符合筛选条件的图表。") }}{% else %}{{ _("当前视图暂无图表。") }}{% endif %}</p>
   {% endfor %}
   {% if previous is not none or following is not none %}
   <nav class="gal-pager">
@@ -123,6 +125,10 @@
     {% if following is not none %}<a href="{{ link(offset=following) }}">{{ _("下一页") }} →</a>{% endif %}
   </nav>
   {% endif %}
+  {% include "_gallery_dialogs.html" %}
 </div>
 {% endblock %}
-{% block scripts %}<script src="/static/gallery.js?v={{ static_v }}"></script>{% endblock %}
+{% block scripts %}
+<script src="/static/gallery.js?v={{ static_v }}"></script>
+<script src="/static/gallery_actions.js?v={{ static_v }}"></script>
+{% endblock %}

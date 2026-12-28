@@ -31,6 +31,7 @@
       {% endif %}
     </span>
   </a>
+  {{ actions(card.ref, (r.first_author or '?') ~ ' ' ~ (r.year or '') ~ ' · ' ~ card.label, card.mark) }}
 </article>
 {% if not fig %}
   <dialog id="{{ tid }}" class="gal-table" aria-labelledby="{{ tid }}-title">

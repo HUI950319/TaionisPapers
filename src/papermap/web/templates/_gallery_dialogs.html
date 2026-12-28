@@ -1,0 +1,40 @@
+<dialog id="gal-editor" class="gal-dialog" aria-labelledby="gal-editor-title">
+  <form>
+    <header>
+      <h3 id="gal-editor-title">{{ _("个人批注") }}</h3>
+      <button type="button" data-dismiss aria-label="{{ _('关闭') }}">×</button>
+    </header>
+    <div class="gal-edit-cols">
+      <div class="gal-note-images"></div>
+      <div class="gal-edit-body">
+        <strong></strong>
+        <label for="gal-text">{{ _("批注内容") }}</label>
+        <textarea id="gal-text" rows="7" maxlength="4000" autofocus></textarea>
+        <div class="gal-note-hint small muted">
+          <span>{{ _("仅保存在本机，清空内容并保存可移除批注。") }}</span>
+          <output for="gal-text"></output>
+        </div>
+      </div>
+    </div>
+    <footer>
+      <button type="button" class="secondary" data-dismiss>{{ _("取消") }}</button>
+      <button type="submit">{{ _("保存批注") }}</button>
+    </footer>
+    <p role="alert"></p>
+  </form>
+</dialog>
+<dialog id="gal-exporter" class="gal-dialog" aria-labelledby="gal-export-title">
+  <header>
+    <h3 id="gal-export-title">{{ _("导出图表与解读") }}</h3>
+    <button type="button" data-dismiss aria-label="{{ _('关闭') }}">×</button>
+  </header>
+  <ol></ol>
+  <p role="status"></p>
+  <label class="gal-with-notes"><input type="checkbox"> {{ _("包含个人批注") }} <span></span></label>
+  <p class="small muted">{{ _("本地导出原图与已保存的解读，不调用模型。图表为图片，文字可编辑。") }}</p>
+  <footer>
+    <button type="button" class="secondary" data-format="docx">{{ _("导出 Word") }}</button>
+    <button type="button" data-format="pptx">{{ _("导出 PPT") }}</button>
+  </footer>
+  <p role="alert"></p>
+</dialog>

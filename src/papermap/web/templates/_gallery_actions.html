@@ -1,0 +1,13 @@
+{% macro actions(ref, name, mark) %}
+  <div class="gal-actions" data-item="{{ ref }}" data-name="{{ name }}" data-note="{{ (mark.note if mark else '')|tojson|forceescape }}">
+    <button type="button" class="gal-favorite" aria-pressed="{{ 'true' if mark and mark.favorite else 'false' }}" aria-label="{{ _('收藏') }} · {{ name }}">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10v14l-5-3.5L5 17Z"/></svg>
+      <span>{{ _('已收藏') if mark and mark.favorite else _('收藏') }}</span>
+    </button>
+    <button type="button" class="gal-annotate" aria-label="{{ _('批注') }} · {{ name }}" aria-haspopup="dialog">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 12 9-9 3.5 3.5-9 9L3 17Zm7-7 3.5 3.5M11 17h6"/></svg>
+      <span>{{ _('已批注') if mark and mark.note else _('批注') }}</span>
+    </button>
+    <p class="gal-note">{{ mark.note|keep if mark else '' }}</p>
+  </div>
+{% endmacro %}

@@ -87,9 +87,9 @@ def _parse(ref):
     return kind, int(pid), int(num)
 
 
-def resolve(registry, pipeline, refs):
+def resolve(registry, pipeline, refs, *, minimum=2):
     """Resolve only server-indexed page crops. Never accept paths, images or captions from clients."""
-    if not isinstance(refs, list) or not 2 <= len(refs) <= 6:
+    if not isinstance(refs, list) or not minimum <= len(refs) <= 6:
         raise GalleryError(INVALID)
     keys = [_parse(ref) for ref in refs]
     if len(set(keys)) != len(keys):
@@ -158,7 +158,7 @@ def recent(registry):
     return history
 
 
-def comparison(registry, pipeline, refs, language, reading=0):
+def comparison(registry, pipeline, refs, language, reading=0, *, minimum=2):
     registry.ensure_schema(SCHEMA)
     if reading:
         saved = registry.one("SELECT * FROM medical_gallery_readings WHERE id=?", (reading,)) if 0 < reading < 2**63 else None
@@ -168,7 +168,7 @@ def comparison(registry, pipeline, refs, language, reading=0):
     else:
         saved = registry.one("SELECT * FROM medical_gallery_readings WHERE selection=? AND language=?",
                              (json.dumps(refs), language))
-    sources = resolve(registry, pipeline, refs)
+    sources = resolve(registry, pipeline, refs, minimum=minimum)
     key = selection_key(sources)
     if saved and saved["source_key"] != key:
         if reading:
@@ -214,15 +214,12 @@ def _answer(raw, sources):
     return result
 
 
-def _inputs(config, sources):
+def crop_images(config, sources):
     if sum(len(s["parts"]) for s in sources) > 12:
         raise GalleryError(TOO_LARGE)
-    manifest, images = [], []
-    papers = {}
+    images = []
     size = 0
-    for number, s in enumerate(sources, 1):
-        item = dict(source=number, paper=papers.setdefault(s["pid"], len(papers)+1),
-                    title=(s["title"] or "")[:600], label=s["label"], caption=s["legend"][:3000], images=[])
+    for s in sources:
         for part in s["parts"]:
             crop = part["crop"]
             span = max(crop["x1"] - crop["x0"], crop["y1"] - crop["y0"])
@@ -236,7 +233,19 @@ def _inputs(config, sources):
             if size > 16 * 1024 * 1024:
                 raise GalleryError(TOO_LARGE)
             images.append(png.read_bytes())
-            item["images"].append(dict(image=len(images), pdf_page=part["page"]))
+    return images
+
+
+def _inputs(config, sources):
+    images = crop_images(config, sources)
+    manifest, papers = [], {}
+    index = 0
+    for number, s in enumerate(sources, 1):
+        item = dict(source=number, paper=papers.setdefault(s["pid"], len(papers)+1),
+                    title=(s["title"] or "")[:600], label=s["label"], caption=s["legend"][:3000], images=[])
+        for part in s["parts"]:
+            index += 1
+            item["images"].append(dict(image=index, pdf_page=part["page"]))
         manifest.append(item)
     return json.dumps(manifest, ensure_ascii=False), images
 

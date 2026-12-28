@@ -7,7 +7,7 @@ from collections import Counter
 
 from fastapi import HTTPException
 
-from .. import figures, medical_gallery as medical, pmc_exhibits, projects, qa
+from .. import figures, gallery_marks, medical_gallery as medical, pmc_exhibits, projects, qa
 from .table_routes import cached
 
 
@@ -48,7 +48,7 @@ def _tables(registry, paper, scope, q, year):
 def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, scope, q, year, kind, main, offset, view,
                     category=""):
     q = q.strip()
-    if tab not in ("figures", "tables", "refs"):
+    if tab not in ("figures", "tables", "refs", "favorites", "annotated"):
         tab = "all"
     if tab not in ("figures", "refs"):
         kind, main = "", 0
@@ -66,6 +66,22 @@ def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, sco
     counts = Counter()
     type_counts = Counter()
     categories = Counter()
+    marks = gallery_marks.all_marks(registry)
+
+    def personal(row, kind, label, tags, visible):
+        mark = marks.get((row["paper_id"], row["revision"], kind, label))
+        favorite = bool(mark and mark["favorite"])
+        annotated = bool(mark and mark["note"])
+        if tab == "favorites":
+            visible = favorite
+        elif tab == "annotated":
+            visible = annotated
+        if visible:
+            categories.update(tags)
+        if not category or category in tags:
+            counts["favorites"] += favorite
+            counts["annotated"] += annotated
+        return visible, mark
 
     def add(row, item):
         pid = row["paper_id"]
@@ -76,8 +92,8 @@ def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, sco
     for row, types in typed:
         key = row["paper_id"], row["label"]
         tags = medical.categories(row["legend"], types)
-        if tab != "tables" and (tab != "refs" or key in kept):
-            categories.update(tags)
+        visible, mark = personal(row, "f", row["label"], tags,
+                                 tab != "tables" and (tab != "refs" or key in kept))
         if category and category not in tags:
             continue
         counts["all"] += 1
@@ -89,27 +105,26 @@ def gallery_context(config, registry, pipeline, gallery_rows, *, tab, paper, sco
             continue
         counts["figures"] += 1
         counts["refs"] += int(key in kept)
-        if tab == "tables" or (tab == "refs" and key not in kept):
+        if not visible:
             continue
         data = dict(id=row["id"], revision=row["revision"], label=row["label"], page=row["page"],
                     legend=row["legend"], paper_id=row["paper_id"], is_ref=key in kept,
                     paper=f"{row['first_author'] or '?'} {row['year'] or ''}", ref_note=kept.get(key, ""),
                     types=types)
         add(row, dict(category="figures", figure=data, label=row["label"], legend=row["legend"] or "",
-                      tags=tags, ref=medical.figure_ref(row),
+                      tags=tags, ref=medical.figure_ref(row), mark=mark,
                       position=(row["page"], row["y0"] or 0, row["x0"] or 0)))
 
     for row, index, table in _tables(registry, paper, scope, q, year):
         tags = medical.categories(table["legend"])
-        if tab in ("all", "tables"):
-            categories.update(tags)
+        visible, mark = personal(row, "t", table["label"], tags, tab in ("all", "tables"))
         if category and category not in tags:
             continue
         counts["tables"] += 1
-        if tab in ("all", "tables"):
+        if visible:
             first = table["parts"][0]
             add(row, dict(category="tables", index=index, label=table["label"], legend=table["legend"],
-                          tags=tags, ref=medical.table_ref(row, index, table),
+                          tags=tags, ref=medical.table_ref(row, index, table), mark=mark,
                           parts=table["parts"], position=(first["page"], first["rect"][1], first["rect"][0])))
 
     counts["all"] += counts["tables"]
