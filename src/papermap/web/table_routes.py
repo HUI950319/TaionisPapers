@@ -8,14 +8,29 @@ import xml.etree.ElementTree as ET
 import httpx
 from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, Response
 
 from .. import figures, i18n, pdf_exhibits, pdf_tasks, pmc_exhibits as pmc
 from ..evidence import document_revision
 from ..pdf_import import staged_file
 
 
-def mount_tables(app, config, registry, pipeline, render, json_body):
+def cache_file(config, row):
+    key = hashlib.sha256((row["doi"] or "").encode()).hexdigest()
+    return config.data_dir / "cache" / "pmc-exhibits" / f"{key}.json"
+
+
+def cached(config, row):
+    try:
+        data = json.loads(cache_file(config, row).read_bytes())
+        if data["doi"] == row["doi"]:
+            return data
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def mount_tables(app, config, registry, pipeline, json_body):
     def tr(text):
         return i18n.translate(i18n.config_language(config), text)
 
@@ -29,55 +44,15 @@ def mount_tables(app, config, registry, pipeline, render, json_body):
             raise HTTPException(404)
         return row
 
-    def cache_file(row):
-        key = hashlib.sha256((row["doi"] or "").encode()).hexdigest()
-        return config.data_dir / "cache" / "pmc-exhibits" / f"{key}.json"
-
-    def cached(row):
-        try:
-            data = json.loads(cache_file(row).read_bytes())
-            if data["doi"] == row["doi"]:
-                return data
-        except (OSError, ValueError, KeyError):
-            pass
-        return None
-
     def csv(rows, name):
         return Response(pmc.csv_bytes(rows), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="{name}.csv"',
                                  "Cache-Control": "no-store"})
 
-    @app.get("/tables", response_class=HTMLResponse)
-    def tables(request: Request, paper: int | None = None, q: str = "", offset: int = 0):
-        local(request)
-        selected = article(paper) if paper is not None else None
-        figures.ensure_schema(registry)
-        if selected:
-            pdf = pipeline.pdf_for(paper)
-            if pdf is not None:
-                figures.sync(registry, paper, pdf)
-        sql = ("SELECT p.id, p.title, p.first_author, p.year, e.tables_json, e.revision "
-               "FROM paper_exhibits e JOIN papers p ON p.id=e.paper_id "
-               "JOIN figures_state s ON s.paper_id=p.id AND s.signature=e.revision "
-               "WHERE p.status!='ignored' AND e.tables_json!='[]' AND e.version=?")
-        params = [figures.INDEX_VERSION]
-        if selected:
-            sql += " AND p.id=?"
-            params.append(paper)
-        if q.strip():
-            sql += " AND (p.title LIKE ? OR p.first_author LIKE ? OR e.tables_json LIKE ?)"
-            params.extend([f"%{q.strip()}%"] * 3)
-        offset = max(0, min(offset, 2**31-1))
-        rows = registry.query(sql+" ORDER BY p.id DESC LIMIT 21 OFFSET ?", (*params, offset))
-        groups = [dict(row=r, tables=json.loads(r["tables_json"])) for r in rows[:20]]
-        return render(request, "tables.html", groups=groups, selected=selected, q=q,
-                      offset=offset, more=len(rows)>20, source=cached(selected) if selected else None,
-                      bucket=pmc.PMC_BUCKET)
-
     def refresh(row):
         with httpx.Client(timeout=16) as client:
             data = pmc.fetch(row["doi"], client)
-        out = cache_file(row)
+        out = cache_file(config, row)
         with staged_file(out.parent) as temp:
             temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             temp.replace(out)
@@ -100,7 +75,7 @@ def mount_tables(app, config, registry, pipeline, render, json_body):
     @app.get("/api/tables/{paper_id}/pmc/{number}.csv")
     def pmc_csv(request: Request, paper_id: int, number: int, version: str):
         local(request)
-        data = cached(article(paper_id))
+        data = cached(config, article(paper_id))
         if not data or data["version"] != version:
             raise HTTPException(409)
         if not 0 <= number < len(data["tables"]) or not data["tables"][number]["rows"]:

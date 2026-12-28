@@ -1148,7 +1148,7 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         return f, pdf
 
     from .table_routes import mount_tables
-    mount_tables(app, config, registry, pipeline, render, json_body)
+    mount_tables(app, config, registry, pipeline, json_body)
 
     @app.get("/api/figures/{paper_id}")
     def figures_list(paper_id: int):
@@ -1279,7 +1279,7 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
 
     FIGURES_PAGE = 60
 
-    def gallery_rows(paper=None, scope="", kind="", q="", main=0, ref=0):
+    def gallery_rows(paper=None, scope="", kind="", q="", main=0, ref=0, *, search_papers=False, year=0):
         """Figures matching the gallery filters: ([(row, types)], kept refs, type counts before `kind`)."""
         from .. import figures as figmod
         from .. import qa as qamod
@@ -1299,10 +1299,14 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
             params += ids
         if main:
             sql += " AND f.label NOT LIKE 'Extended%' AND f.label NOT LIKE 'Supplementary%'"
-        for w in [w for w in q.split() if w][:6]:
-            sql += " AND f.legend LIKE ?"
-            params.append(f"%{w}%")
+        if not search_papers:
+            for w in q.split()[:6]:
+                sql += " AND f.legend LIKE ?"
+                params.append(f"%{w}%")
         rows = registry.query(sql + " ORDER BY p.id DESC, f.id", tuple(params))
+        if search_papers and (q or year):
+            from .gallery import matches
+            rows = [r for r in rows if matches(r, r["legend"], q, year)]
         kept, edits = figmod.refs(registry), figmod.type_edits(registry)
         if ref:
             rows = [r for r in rows if (r["paper_id"], r["label"]) in kept]
@@ -1321,8 +1325,12 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         from .. import figures as figmod
 
         body = await json_body(request)
-        typed, kept, _ = gallery_rows(None, str(body.get("scope", "")), str(body.get("kind", "")),
-                                      str(body.get("q", "")), int(body.get("main") or 0), 1)
+        paper = body.get("paper")
+        if paper is not None and (type(paper) is not int or not 0 < paper < 2**63):
+            raise HTTPException(400)
+        typed, kept, _ = gallery_rows(paper, str(body.get("scope", "")), str(body.get("kind", "")),
+                                      str(body.get("q", "")), int(body.get("main") or 0), 1,
+                                      search_papers=bool(body.get("gallery")), year=body.get("year"))
         if not typed:
             return {"ok": False, "message": _gettext("还没有参考图。打开任意一张图，点「收藏为参考图」。")}
         items = [{"row": r, "types": ts, "note": kept.get((r["paper_id"], r["label"]), "")} for r, ts in typed]
@@ -1347,13 +1355,27 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
 
     mobile.gallery_request = paired_gallery
 
+    @app.get("/gallery", response_class=HTMLResponse)
+    @app.get("/tables", response_class=HTMLResponse)
     @app.get("/figures", response_class=HTMLResponse)
     def figures_page(request: Request, paper: int | None = None, scope: str = "", kind: str = "", q: str = "",
-                     main: int = 0, offset: int = 0, fragment: int = 0, ref: int = 0):
-        """Figure gallery. Filters: papers (star / purpose / group / field), plot type named in the
-        legend, legend words, main figures only. Pages of 60 so large libraries stay quick."""
+                     main: int = 0, offset: int = 0, fragment: int = 0, ref: int = 0, tab: str = "",
+                     view: str = "", year: int = 0):
+        """Serve the desktop gallery, retaining the paired view and old figure fragments."""
         from .. import figures as figmod
         from .. import purposes as purp
+
+        path = request.url.path
+        if request.state.remote and path != "/figures":
+            raise HTTPException(403)
+        if not request.state.remote and not (path == "/figures" and fragment):
+            from .gallery import gallery_context
+            tab = {"/figures": "refs" if ref else "figures", "/tables": "tables"}.get(path, tab)
+            ctx = gallery_context(config, registry, pipeline, gallery_rows, tab=tab, paper=paper,
+                                  scope=scope, q=q, year=year, kind=kind, main=main, offset=offset, view=view)
+            pipeline.taxonomy()
+            return render(request, "gallery.html", **ctx, purpose_counts=purp.counts(registry),
+                          groups=_flat_tree(registry.collection_tree()), fields=registry.active_fields())
 
         typed, kept, type_counts = gallery_rows(paper, scope, kind, q, main, ref)
         offset = max(0, offset)

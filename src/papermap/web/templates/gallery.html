@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ _("图表库") }} - Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/gallery.css?v={{ static_v }}">{% endblock %}
+{% macro link() -%}
+  {%- set state = dict(params, **kwargs) -%}
+  {%- if state.tab not in ('figures','refs') %}{% set _drop = state.update(kind='', main=0) %}{% endif -%}
+  /gallery?{% for key,val in state.items() if val %}{{ key }}={{ val|urlencode }}{% if not loop.last %}&{% endif %}{% endfor %}
+{%- endmacro %}
+{% block content %}
+{% set p = params %}
+{% set filtered = p.scope or p.q or p.year or p.kind or p.main %}
+<div class="gallery" data-view="{{ p.view }}" data-tab="{{ p.tab }}">
+  <header class="gal-head">
+    <h2>{{ _("图表库") }}</h2>
+    <span class="gal-total">{{ paper_count }} {{ _("篇论文") }}</span>
+    <div class="gal-views" role="group" aria-label="{{ _('显示方式') }}">
+      <a href="{{ link(view='grid') }}" {% if p.view == 'grid' %}aria-current="true"{% endif %}>{{ icon('fields') }}{{ _("网格") }}</a>
+      <a href="{{ link(view='list') }}" {% if p.view == 'list' %}aria-current="true"{% endif %}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h2m3 0h11M2 10h2m3 0h11M2 15h2m3 0h11"/></svg>{{ _("列表") }}</a>
+    </div>
+  </header>
+  <nav class="gal-tabs" aria-label="{{ _('图表类型') }}">
+    {% for key,label in [('all',_('全部')),('figures',_('图片')),('tables',_('表格')),('refs',_('我的参考图'))] %}
+    <a href="{{ link(tab=key) }}" {% if p.tab==key %}aria-current="page"{% endif %}>
+      {% if key=='refs' %}<span aria-hidden="true">☆</span>{% endif %}{{ label }}
+      <b data-count="{{ counts[key] }}" {% if key=="refs" %}id="gal-ref-count"{% endif %}>{{ counts[key] }}</b>
+    </a>
+    {% endfor %}
+  </nav>
+  <form class="gal-tools" action="/gallery" role="search">
+    <input type="hidden" name="tab" value="{{ p.tab }}">
+    {% if p.paper %}<input type="hidden" name="paper" value="{{ p.paper }}">{% endif %}
+    {% if p.view == 'list' %}<input type="hidden" name="view" value="list">{% endif %}
+    <div class="gal-query">
+      <input type="search" name="q" value="{{ p.q|keep }}" aria-label="{{ _('搜索论文、作者、图注或表题') }}" placeholder="{{ _('搜索论文、作者、图注或表题') }}">
+      <button type="submit" aria-label="{{ _('搜索') }}"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4.5 4.5"/></svg></button>
+    </div>
+    <select name="scope" aria-label="{{ _('按论文筛选') }}">
+      <option value="">{{ _("全部论文") }}</option>
+      <option value="star" {{ 'selected' if p.scope=='star' }}>★ {{ _("星标") }}</option>
+      {% if projects %}<optgroup label="{{ _('研究项目') }}">{% for project in projects %}
+        <option value="p:{{ project.id }}" {{ 'selected' if p.scope=='p:' ~ project.id }}>{{ project.name }}</option>
+      {% endfor %}</optgroup>{% endif %}
+      {% for u in purpose_counts %}<option value="u:{{ u.tag }}" {{ 'selected' if p.scope=='u:' ~ u.tag }}>{{ u.label }}</option>{% endfor %}
+      {% if groups %}<optgroup label="{{ _('分组') }}">{% for g in groups %}
+        <option value="c:{{ g.id }}" {{ 'selected' if p.scope=='c:' ~ g.id }}>{{ '　' * g.depth }}{{ g.name }}</option>
+      {% endfor %}</optgroup>{% endif %}
+      {% for axis,label in [('method',_('方法学')),('topic',_('主题'))] %}
+        {% set fs = fields|selectattr('axis','equalto',axis)|list %}
+        {% if fs %}<optgroup label="{{ label }}">{% for f in fs %}
+          <option value="f:{{ f.slug }}" {{ 'selected' if p.scope=='f:' ~ f.slug }}>{{ fname(f) }}</option>
+        {% endfor %}</optgroup>{% endif %}
+      {% endfor %}
+    </select>
+    <select name="year" aria-label="{{ _('年份') }}">
+      <option value="0">{{ _("全部年份") }}</option>
+      {% for year in years %}<option value="{{ year }}" {{ 'selected' if p.year==year|int }}>{{ year }}</option>{% endfor %}
+    </select>
+    {% if p.tab in ('figures','refs') %}
+    <select name="kind" aria-label="{{ _('按图的类型筛选') }}">
+      <option value="">{{ _("全部图型") }}</option>
+      {% for key,label in type_labels.items() if type_counts[key] or key==p.kind %}
+      <option value="{{ key }}" {{ 'selected' if p.kind==key }}>{{ label }} ({{ type_counts[key] }})</option>
+      {% endfor %}
+    </select>
+    <label class="inline small"><input type="checkbox" name="main" value="1" {{ 'checked' if p.main }}> {{ _("只看正文图") }}</label>
+    {% endif %}
+    {% if filtered %}<a class="small" href="{{ link(scope='',year=0,q='',kind='',main=0) }}">{{ _("清除筛选") }}</a>{% endif %}
+    {% if p.tab=='refs' and sections %}<button type="button" class="secondary" data-export-board>{{ _("导出参考图板") }}</button>{% endif %}
+  </form>
+  {% if selected %}
+  <div class="gal-selected">
+    <a class="small" href="{{ link(paper=0) }}">← {{ _("全部论文") }}</a>
+    <h3><a href="/?id={{ selected.id }}">{{ selected.title }}</a></h3>
+    {% if selected.doi %}{% include "_gallery_pmc.html" %}{% endif %}
+  </div>
+  {% endif %}
+  {% for group in sections %}
+    {% set r = group.row %}
+    <section class="gal-paper">
+      {% if not selected %}
+      <div class="gal-paper-head">
+        <h3><a href="/?id={{ r.paper_id }}">{{ r.first_author or '?' }} {{ r.year or '' }}</a></h3>
+        <span class="gal-stats">{% if group.figures %}{{ group.figures }} {{ _("图") }}{% endif %}{% if group.figures and group.tables %} · {% endif %}{% if group.tables %}{{ group.tables }} {{ _("表") }}{% endif %}</span>
+        <a class="gal-open" href="{{ link(paper=r.paper_id,tab='all',scope='',q='',year=0) }}">{{ _("本篇图表与 PMC") }} →</a>
+      </div>
+      <a class="gal-title" href="/?id={{ r.paper_id }}">{{ r.title }}</a>
+      {% endif %}
+      <div class="gal-cards">
+        {% for card in group.cards %}{% include "_gallery_card.html" %}{% endfor %}
+      </div>
+    </section>
+  {% else %}
+    <p class="gal-empty">{% if p.tab=='refs' and not filtered %}{{ _("还没有参考图。打开任意一张图，点「收藏为参考图」。") }}{% elif filtered %}{{ _("没有符合筛选条件的图表。") }}{% else %}{{ _("当前视图暂无图表。") }}{% endif %}</p>
+  {% endfor %}
+  {% if previous is not none or following is not none %}
+  <nav class="gal-pager">
+    {% if previous is not none %}<a href="{{ link(offset=previous) }}">← {{ _("上一页") }}</a>{% endif %}
+    {% if following is not none %}<a href="{{ link(offset=following) }}">{{ _("下一页") }} →</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/gallery.js?v={{ static_v }}"></script>{% endblock %}

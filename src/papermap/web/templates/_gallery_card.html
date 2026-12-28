@@ -1,0 +1,49 @@
+{% set fig = card.figure %}
+{% set page = card.position[0]+1 %}
+{% set end = page if fig else card.parts[-1].page+1 %}
+{% set caption = (card.legend[card.label|length:] if card.legend.startswith(card.label) else card.legend)|trim(' .:|：') %}
+{% if fig %}
+  {% set url = '/api/figure/' ~ fig.id ~ '.png?scale=1&crop=1&revision=' ~ fig.revision %}
+  <a class="fig-card{{ ' is-ref' if fig.is_ref }}" href="{{ url }}" data-fig="{{ fig|tojson|forceescape }}" title="{{ card.legend }}">
+  {% if fig.is_ref %}<b class="fig-ref-mark" title="{{ _('参考图') }}">★</b>{% endif %}
+{% else %}
+  {% set path = '/api/tables/' ~ r.paper_id ~ '/' ~ card.index ~ '/' %}
+  {% set url = path ~ '0.png?revision=' ~ r.revision %}
+  {% set tid = 'table-' ~ r.paper_id ~ '-' ~ card.index %}
+  <a class="tbl-card" href="{{ url }}" aria-controls="{{ tid }}" aria-haspopup="dialog" title="{{ card.legend }}">
+{% endif %}
+    <span class="gal-preview"><img loading="lazy" decoding="async" src="{{ url }}" alt=""></span>
+    <span class="gal-info">
+      <span class="gal-meta">
+        <strong>{% if fig %}{{ icon('figures') }}{% else %}<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M2 8h16M2 12.5h16M8 8v9"/></svg>{% endif %}{{ card.label }}</strong>
+        <span>p. {{ page }}{% if end != page %}–{{ end }}{% endif %}</span>
+      </span>
+      <span class="gal-caption">{{ caption }}</span>
+      {% if fig %}
+      <span class="fig-ref-note">{{ fig.ref_note }}</span>
+      <span class="fig-types">{% for key in fig.types[:3] %}<i>{{ type_labels[key] }}</i>{% endfor %}</span>
+      {% endif %}
+    </span>
+  </a>
+{% if not fig %}
+  <dialog id="{{ tid }}" class="gal-table" aria-labelledby="{{ tid }}-title">
+    <header>
+      <h3 id="{{ tid }}-title"><strong>{{ card.label }}</strong> {{ caption }}</h3>
+      <form method="dialog"><button type="submit" class="secondary" aria-label="{{ _('关闭') }}" autofocus>×</button></form>
+    </header>
+    <div class="gal-body">
+      <p class="small muted">{{ _("本地 PDF 按表号归组。每页 CSV 是自动识别草稿，可能有错列或漏行，请对照原表核验。") }}</p>
+      {% for part in card.parts %}
+        {% set base = path ~ loop.index0 %}
+        {% set png = base ~ '.png?revision=' ~ r.revision %}
+        <div class="tbl-actions small">
+          <a target="_blank" rel="noopener" href="/reader/{{ r.paper_id }}?page={{ part.page+1 }}">PDF · p.{{ part.page+1 }} ↗</a>
+          <a download="Table-{{ card.index+1 }}-p{{ part.page+1 }}.png" href="{{ png }}">{{ _("下载图片") }}</a>
+          {% if part.ocr %}<span class="muted">OCR · PNG</span>{% else %}<a class="tbl-draft" href="{{ base }}.csv?revision={{ r.revision }}">{{ _("CSV 草稿") }}</a>{% endif %}
+        </div>
+        <div class="small" role="status"></div>
+        <a href="{{ png }}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" alt="{{ card.label }} · p.{{ part.page+1 }}" src="{{ png }}"></a>
+      {% endfor %}
+    </div>
+  </dialog>
+{% endif %}

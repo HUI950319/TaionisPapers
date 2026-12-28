@@ -1,0 +1,26 @@
+  <div class="tbl-actions">
+    <button type="button" id="pmc-load" data-pid="{{ selected.id }}">{{ _("更新 PMC 图表") if source else _("获取 PMC 图表") }}</button>
+    <span class="muted small">{{ _("仅发送 DOI 查询开放全文，不上传 PDF。") }}</span>
+    <span role="status" id="pmc-status" class="small"></span>
+  </div>
+  {% if source %}
+  <section class="tbl-source">
+    <div class="tbl-head"><h3>{{ _("PMC 开放全文") }}</h3>
+      <a target="_blank" rel="noopener noreferrer" href="{{ bucket }}/{{ source.version }}/{{ source.version }}.xml">{{ source.version }} · XML ↗</a>
+    </div>
+    <p class="muted small">{{ source.doi }} · {{ _("请核对版本。结构化表格来自原文 XML，合并表头按列展开。") }}</p>
+    <div class="tbl-actions">{% for f in source.figures if f.file %}
+      <a class="tbl-tag" target="_blank" rel="noopener noreferrer" href="{{ bucket }}/{{ source.version }}/{{ f.file }}" title="{{ f.caption }}">{{ f.label }} · {{ _("原图") }} ↗</a>
+    {% endfor %}</div>
+    {% for t in source.tables %}
+    <details><summary><strong>{{ t.label }}</strong> {{ t.caption }}</summary>
+      {% if t.rows %}
+      <div class="tbl-actions"><a href="/api/tables/{{ selected.id }}/pmc/{{ loop.index0 }}.csv?version={{ source.version }}">{{ _("下载 PMC 表格") }} · CSV</a>
+        <span class="small muted">{{ t.rows|length }} × {{ t.rows[0]|length }} · {{ _("含表头") }}</span></div>
+      <div class="tbl-scroll"><table><tbody>{% for row in t.rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+      {% else %}<p>{{ _("没有可安全展开的表格，请查看原文。") }}</p>{% endif %}
+      {% if t.foot %}<p class="small">{{ t.foot }}</p>{% endif %}
+    </details>
+    {% endfor %}
+  </section>
+  {% endif %}

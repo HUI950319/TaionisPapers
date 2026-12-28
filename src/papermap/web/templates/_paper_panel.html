@@ -178,7 +178,7 @@
     </div>
   </div>
   <div class="tab-body" data-body="figures" hidden>
-    {% if not request.state.remote %}<p><a href="/tables?paper={{ p.id }}">{{ _("查看本篇表格与 PMC 原图") }} →</a></p>{% endif %}
+    {% if not request.state.remote %}<p><a href="/gallery?paper={{ p.id }}">{{ _("查看本篇图表与 PMC 原图") }} →</a></p>{% endif %}
     <div class="fig-grid" data-figures="{{ p.id }}"><p class="muted small">{{ _("读取中…") }}</p></div></div>{% endif %}
   <div class="tab-body" data-body="info" hidden>
     {% if has_pdf and p.status == 'done' and p.kb_path %}

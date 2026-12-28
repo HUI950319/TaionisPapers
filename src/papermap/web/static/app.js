@@ -8,7 +8,7 @@
   const sidebar = document.querySelector(".sidebar, .settings-sidebar");
   const sidebarScrollKey = settingsPage ? "papermap.settingsSidebarScroll" : "papermap.sidebarScroll";
   const libraryPages = new Set(["/", "/search", "/qa", "/evidence", "/map", "/fields", "/handbooks", "/concepts",
-    "/figures", "/resources", "/citations", "/review", "/compare", "/digest", "/notes", "/clips", "/tracking", "/projects",
+    "/gallery", "/figures", "/tables", "/resources", "/citations", "/review", "/compare", "/digest", "/notes", "/clips", "/tracking", "/projects",
     "/write", "/citecheck", "/squads", "/memory", "/tracking/brief", "/study"]);
   function libraryLocation(value) {
     if (!value) return null;
@@ -1290,12 +1290,14 @@
     document.querySelectorAll(".fig-card[data-fig]").forEach(card => {
       let d; try { d = JSON.parse(card.dataset.fig); } catch (_) { return; }
       if (d.id !== f.id) return;
+      const wasRef = !!d.is_ref;
       Object.assign(d, { is_ref: f.is_ref, ref_note: f.ref_note, types: f.types });
       card.dataset.fig = JSON.stringify(d);
       card.classList.toggle("is-ref", !!f.is_ref);
       let mark = card.querySelector(".fig-ref-mark");
       if (f.is_ref && !mark) { mark = document.createElement("b"); mark.className = "fig-ref-mark"; mark.textContent = "★"; card.prepend(mark); }
       if (!f.is_ref) mark?.remove();
+      card.dispatchEvent(new CustomEvent("pm-figure-changed", { bubbles: true, detail: { wasRef, figure: f } }));
     });
   }
   async function saveRef(f, on, note) {
