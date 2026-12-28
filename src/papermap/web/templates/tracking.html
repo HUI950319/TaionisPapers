@@ -11,6 +11,7 @@
     {% if not request.state.remote %}
     <a class="ghost-btn" href="/tracking/brief">{{ _("科研情报") }}</a>
     <a class="ghost-btn" href="#tr-watches">{{ _("订阅") }}</a>
+    <button type="button" class="ghost-btn" data-pm-open data-tr-init disabled>{{ _("PubMed 高级检索") }}</button>
     <button type="button" class="ghost-btn" id="tr-network-open" data-tr-init disabled aria-expanded="false" aria-controls="tr-network">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
       {{ _("来源与补查") }}{% if recovery.pending %}<span class="tr-net-pending">{{ recovery.pending }}</span>{% endif %}
@@ -197,10 +198,14 @@
     {% endif %}
     {% for w in watches %}
     <div class="tr-watch {{ '' if w.enabled else 'off' }}" data-watch="{{ w.id }}">
-      <label class="tr-watch-row"><input type="checkbox" data-wact="toggle" {{ 'checked' if w.enabled }}>
+      <label class="tr-watch-row"><input type="checkbox" data-wact="toggle" {{ 'checked' if w.enabled }} {{ 'disabled' if request.state.remote and w.kind == 'pubmed' }}>
         <span class="tr-kind" data-kind="{{ w.kind }}">{{ w.kind_label }}</span> <span>{{ w.label }}</span></label>
       {% for cur in w.cursors %}<span class="muted small tr-cursor">{{ cur.source_label }} · {{ cur.last_success or _("未成功") }} · {{ _("新增") }} {{ cur.last_found }}{% if cur.last_error %} · <span class="err-text" title="{{ cur.last_error }}">{{ _("出错") }}</span>{% endif %}</span>{% endfor %}
-      {% if w.kind in ('field', 'gap', 'query') %}
+      {% if w.kind == 'pubmed' and not request.state.remote %}
+      <button type="button" class="ghost small" data-pm-open data-label="{{ w.label }}" data-query="{{ w.query|keep }}">{{ _("检索式") }}</button>
+      <button type="button" class="ghost small" data-wact="delete-query">{{ _("删除订阅") }}</button>
+      {% if w.enabled %}<a class="small" href="/tracking/brief?watch={{ w.id }}">{{ _("科研情报") }} →</a>{% endif %}
+      {% elif w.kind in ('field', 'gap', 'query') %}
       <details class="tr-q"><summary class="small muted">{{ _("检索式") }}</summary>
         <textarea rows="3" maxlength="500" data-wquery>{{ w.query|keep }}</textarea>
         <button type="button" class="ghost small" data-wact="save">{{ _("保存检索式") }}</button>
@@ -215,6 +220,53 @@
   </aside>
   </div>
 </div>
+{% if not request.state.remote %}
+<dialog id="tr-pubmed" class="evidence-dialog" aria-labelledby="pm-heading">
+  <form method="dialog">
+    <div class="pm-row">
+      <h2 id="pm-heading">{{ _("PubMed 高级检索") }}</h2>
+      <button type="button" class="ghost-btn" data-pm-close aria-label="{{ _('关闭') }}">×</button>
+    </div>
+    <p class="muted small">{{ _("仅检索 PubMed。预览会将检索式发送至 NCBI，不保存文献。") }}</p>
+    <div class="pm-builder">
+      <select aria-label="{{ _('逻辑运算符') }}" name="op"><option>AND</option><option>OR</option><option>NOT</option></select>
+      <select aria-label="{{ _('检索字段') }}" name="field">
+        <option value="tiab">{{ _("标题或摘要") }} [tiab]</option>
+        <option value="MeSH Terms">MeSH</option>
+        <option value="ti">{{ _("标题") }} [ti]</option>
+        <option value="au">{{ _("作者") }} [au]</option>
+        <option value="ta">{{ _("期刊") }} [ta]</option>
+        <option value="pt">{{ _("文献类型") }} [pt]</option>
+        <option value="dp">{{ _("发表年份") }} [dp]</option>
+      </select>
+      <input name="term" aria-label="{{ _('检索词') }}" placeholder="{{ _('检索词') }}" autocomplete="off">
+      <button type="button" class="secondary" data-pm-add>{{ _("加入检索式") }}</button>
+    </div>
+    <div class="pm-row">
+      <label for="pm-query">{{ _("检索式") }}</label>
+      <button type="button" class="ghost-btn small" data-pm-example>{{ _("填入示例") }} · SEER</button>
+    </div>
+    <textarea name="query" id="pm-query" rows="4" required maxlength="2000" spellcheck="false"
+      placeholder='("Thyroid Neoplasms"[MeSH Terms] OR "thyroid cancer"[tiab]) AND SEER[tiab] NOT review[pt]'></textarea>
+    <div class="pm-row">
+      <label class="small"><input type="checkbox" name="recent"> {{ _("仅预览首次回溯范围（近 30 天入库）") }}</label>
+      <button type="button" class="secondary" data-pm-preview>{{ _("预览检索") }}</button>
+    </div>
+    <section class="small" aria-live="polite" data-pm-result hidden>
+      <b>{{ _("PubMed 命中数") }} <span data-pm-count></span></b>
+      <span data-pm-ids></span>
+      <p class="err-text" data-pm-warn></p>
+      <details><summary>{{ _("PubMed 实际检索式") }}</summary><div data-pm-translation></div></details>
+    </section>
+    <div class="pm-row pm-save">
+      <input name="label" required maxlength="120" aria-label="{{ _('订阅名称') }}" placeholder="{{ _('订阅名称') }}">
+      <button type="submit">{{ _("保存订阅") }}</button>
+    </div>
+    <p class="small muted">{{ _("订阅首次回溯近 30 天，后续按入库日期增量检查。") }}</p>
+    <p class="err-text small" role="alert" hidden></p>
+  </form>
+</dialog>
+{% endif %}
 <dialog class="evidence-dialog tr-lens-dialog" id="tr-lens-dialog">
   <form method="dialog" class="tr-lens-form" id="tr-screen-form">
     <h2>{{ _("AI 筛选") }}</h2>

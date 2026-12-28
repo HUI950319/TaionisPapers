@@ -211,6 +211,64 @@ def test_openalex_parse_and_pmc_links():
     assert r["oa_urls"] == ["pmc:PMC123", "https://e/x.pdf"] and r["references"] == ["W1"]
 
 
+def test_pubmed_only_watch_and_preview(config, registry, pdfs, monkeypatch):
+    import httpx
+
+    from papermap import remote_web, tracking_recovery
+
+    config.raw.setdefault("tracking", {}).update(model_rank=False, translate=False)
+    c, pipe, _ = client(config, registry, pdfs)
+    token = _token(c)
+    seen = []
+
+    def mock_get(self, path, params):
+        seen.append((path, params))
+        if path == "efetch.fcgi":
+            return httpx.Response(200, text=PUBMED_XML)
+        return httpx.Response(200, json={"esearchresult": {
+            "idlist": ["41000001", "41000002"], "count": "23", "querytranslation": "test [tiab]",
+            "warninglist": {"phrasesignored": ["ignored"]}}})
+
+    monkeypatch.setattr(tracking.PubMedSource, "_get", mock_get)
+    query = '("Thyroid Neoplasms"[MeSH Terms] OR thyroid*[tiab]) AND SEER[tiab] NOT review[pt]'
+    preview = "/api/tracking/pubmed/preview"
+    url = "/api/tracking/watches"
+    data = {"kind": "pubmed", "label": "PubMed tests", "csrf": token, "query": query}
+    remote = {remote_web.HEADER: remote_web.SECRET}
+    assert c.post(preview, json={"query": query}).status_code == 403
+    assert c.post(preview, json=data, headers=remote).status_code == 403
+    for bad in (None, "(", "SEER[tiab", 'SEER "a', "SEER[]", "NOT SEER", "SEER NOT", "SEER]", "x" * 2001):
+        assert not c.post(preview, json={**data, "query": bad}).json()["ok"]
+        assert not c.post(url, json={**data, "query": bad}).json()["ok"]
+    assert not seen
+    assert not c.post(url, json={**data, "kind": "field"}).json()["ok"]
+    result = c.post(preview, json=data).json()
+    assert result["count"] == 23 and result["warnings"] == ["ignored"] and result["translation"] == "test [tiab]"
+    assert seen[-1][1]["term"] == query and "tr-pubmed" in c.get("/tracking").text
+    result = c.post(preview, json={**data, "recent": True}).json()
+    assert "[EDAT]" in result["term"] and result["term"].startswith(f"({query}) AND")
+    assert not registry.one("SELECT 1 FROM track_watches WHERE kind='pubmed'")
+    assert not registry.one("SELECT 1 FROM track_candidates")
+    wid = c.post(url, json=data).json()["id"]
+    assert not c.post(url, json={**data, "kind": "query", "query": "SEER"}).json()["ok"]
+    assert [k for k, s in tracking.sources(pipe).items() if s.supports("pubmed")] == ["pubmed"]
+    assert not tracking.EuropePMC(registry, client=pipe.metadata).supports("pubmed")
+    watch = registry.one("SELECT * FROM track_watches WHERE id=?", (wid,))
+    assert watch["auto"] == 0 and watch["kind"] == "pubmed"
+    tracking.PubMedSource(pipe.metadata).fetch(registry, watch, date(2025, 1, 1), 30)
+    assert seen[-2][1]["term"] == f'({query}) AND ("2025/01/01"[EDAT] : "3000"[EDAT])'
+    registry.execute("INSERT INTO track_cursors(watch_id,source,last_error) VALUES (?,'pubmed','failed')", (wid,))
+    assert not tracking_recovery.pending(registry, date.today(), force=True)
+    endpoint = f"{url}/{wid}"
+    long_query = ' OR '.join(f'"term {i}"[tiab]' for i in range(50)) + ' AND 2020:2025[dp]'
+    assert len(long_query) > 500
+    assert c.post(endpoint, json={"csrf": token, "query": long_query}, headers=remote).status_code == 403
+    assert c.post(endpoint, json={"csrf": token, "query": long_query}).json()["ok"]
+    assert registry.one("SELECT query FROM track_watches WHERE id=?", (wid,))[0] == long_query
+    assert not registry.one("SELECT 1 FROM track_cursors WHERE watch_id=?", (wid,))
+    assert c.post(endpoint, json={"csrf": token, "delete": True}).json()["ok"]
+
+
 def test_query_parser_matches_like_the_search_engines():
     q = tracking.parse_query('("single-cell RNA-seq" OR scRNA-seq) AND (HCC OR "hepatocellular carcinoma")')
     assert tracking.query_matches(q, "an scrna-seq atlas of hcc")

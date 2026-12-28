@@ -32,7 +32,7 @@ from .registry import Registry, now_iso
 log = logging.getLogger(__name__)
 
 KINDS = {"field": L("学科"), "cites": L("引用了库内论文"), "author": L("关注的作者"), "gap": L("证据缺口"),
-         "query": L("自定义")}
+         "query": L("自定义"), "pubmed": "PubMed"}
 STATUSES = {"new": L("新的"), "later": L("稍后看"), "wanted": L("正在找 PDF"), "imported": L("已收进来"),
             "dismissed": L("不感兴趣")}
 SOURCE_NAMES = {"openalex": "OpenAlex", "pubmed": "PubMed", "biorxiv": "bioRxiv / medRxiv",
@@ -199,6 +199,37 @@ def follow_author(registry: Registry, author_id: str, name: str) -> int:
     return int(registry.one("SELECT id FROM track_watches WHERE kind='author' AND ref=?", (aid,))["id"])
 
 
+def _pubmed_query(value: str) -> str:
+    """Check grouping locally, leaving the meaning of field tags and phrases to PubMed."""
+    q = " ".join(value.split()) if isinstance(value, str) else ""
+    if not q or len(q) > 2000:
+        raise ValueError("请输入检索式，最多 2000 个字符。")
+    invalid = L("请检查引号、括号、字段标签和布尔运算符。")
+    depth, needs_term = 0, True
+    for token in re.findall(r'"[^"]*"|\[[^\[\]]*\]|[^\s"()\[\]]+|\S', q):
+        if token == "(":
+            depth += 1
+            needs_term = True
+        elif token == ")":
+            if not depth or needs_term:
+                raise ValueError(invalid)
+            depth -= 1
+        elif token in ("AND", "OR", "NOT", ":"):
+            if needs_term:
+                raise ValueError(invalid)
+            needs_term = True
+        elif token.startswith("["):
+            if needs_term or not token[1:-1].strip():
+                raise ValueError(invalid)
+        elif token == "]" or not token.strip('" '):
+            raise ValueError(invalid)
+        else:
+            needs_term = False
+    if depth or needs_term:
+        raise ValueError(invalid)
+    return q
+
+
 def _custom_query(value: str) -> str:
     q = " ".join(value.split()) if isinstance(value, str) else ""
     if not q:
@@ -231,19 +262,21 @@ def _custom_query(value: str) -> str:
     return q
 
 
-def add_query_watch(registry: Registry, label: str, query: str) -> int:
+def add_query_watch(registry: Registry, label: str, query: str, *, kind: str = "query") -> int:
+    if kind not in ("query", "pubmed"):
+        raise ValueError("请检查订阅类型。")
     ensure_schema(registry)
     label = " ".join(label.split()) if isinstance(label, str) else ""
     if not 1 <= len(label) <= 120:
         raise ValueError("请输入订阅名称，最多 120 个字符。")
-    query = _custom_query(query)
+    query = _pubmed_query(query) if kind == "pubmed" else _custom_query(query)
     ref = label.casefold()
     with registry.transaction() as db:
-        if db.execute("SELECT 1 FROM track_watches WHERE kind='query' AND ref=?", (ref,)).fetchone():
+        if db.execute("SELECT 1 FROM track_watches WHERE kind IN ('query','pubmed') AND ref=?", (ref,)).fetchone():
             raise ValueError("已有同名的自定义订阅，请换一个名称。")
         return int(db.execute(
             "INSERT INTO track_watches(kind, ref, label, query, auto, query_edited, created_at) "
-            "VALUES ('query',?,?,?,0,1,?)", (ref, label, query, now_iso())).lastrowid)
+            "VALUES (?,?,?,?,0,1,?)", (kind, ref, label, query, now_iso())).lastrowid)
 
 
 def set_watch(registry: Registry, wid: int, enabled=None, query=None, delete=False) -> None:
@@ -251,22 +284,24 @@ def set_watch(registry: Registry, wid: int, enabled=None, query=None, delete=Fal
     if w is None:
         raise ValueError("这个订阅不存在。")
     if delete:
-        if w["kind"] not in ("author", "query"):
+        if w["kind"] not in ("author", "query", "pubmed"):
             raise ValueError("自动订阅不能删除，可以停用。")
         registry.execute("DELETE FROM track_watches WHERE id=?", (wid,))
         return
-    if w["kind"] == "query" and query is not None:
+    if w["kind"] == "pubmed" and query is not None:
+        query = _pubmed_query(query)
+    elif w["kind"] == "query" and query is not None:
         query = _custom_query(query)
     if enabled is not None:
         registry.execute("UPDATE track_watches SET enabled=?, user_disabled=? WHERE id=?",
                          (1 if enabled else 0, 0 if enabled else 1, wid))
     if query is not None:
-        q = " ".join(str(query).split())[:500]
+        q = query if w["kind"] == "pubmed" else " ".join(str(query).split())[:500]
         if not q:
             raise ValueError("检索式不能为空。")
         with registry.transaction() as db:
             db.execute("UPDATE track_watches SET query=?, query_edited=1 WHERE id=?", (q, wid))
-            if w["kind"] == "query" and q != w["query"]:
+            if w["kind"] in ("query", "pubmed") and q != w["query"]:
                 # A changed search starts a fresh discovery window. Keep past candidates.
                 db.execute("DELETE FROM track_cursors WHERE watch_id=?", (wid,))
 
@@ -404,7 +439,7 @@ class PubMedSource:
         self.timeout = timeout or httpx.Timeout(30, connect=12)
 
     def supports(self, kind: str) -> bool:
-        return kind in ("field", "gap", "query")
+        return kind in ("field", "gap", "query", "pubmed")
 
     def _get(self, path: str, params: dict) -> httpx.Response:
         params = {**params, "tool": "PaperMap"}
@@ -416,7 +451,7 @@ class PubMedSource:
             raise RuntimeError(f"PubMed: HTTP {response.status_code}")
         return response
 
-    def _ids(self, term: str, limit: int):
+    def _esearch(self, term: str, limit: int) -> dict:
         data = self._get("esearch.fcgi", {"db": "pubmed", "term": term, "retmax": limit, "retmode": "json",
                                            "sort": "relevance"}).json()
         result = data.get("esearchresult") if isinstance(data, dict) else None
@@ -426,14 +461,30 @@ class PubMedSource:
         if (result.get("errorlist") or (not ids and str(result.get("count", 0)) != "0")
                 or not all(isinstance(s, str) and re.fullmatch(r"[1-9][0-9]{0,15}", s) for s in ids)):
             raise RuntimeError("PubMed: invalid response or query")
-        return ids
+        return result
+
+    @staticmethod
+    def _window(query: str, since: date) -> str:
+        return f'({query}) AND ("{since:%Y/%m/%d}"[EDAT] : "3000"[EDAT])'
+
+    def preview(self, query: str, *, recent: bool = False) -> dict:
+        term = _pubmed_query(query)
+        if recent:
+            term = self._window(term, date.today() - timedelta(days=FIRST_LOOKBACK_DAYS))
+        result = self._esearch(term, 3)
+        if not str(result.get("count", "")).isdigit():
+            raise RuntimeError("PubMed: invalid response")
+        warnings = result.get("warninglist") or {}
+        return {"count": int(result["count"]), "term": term, "ids": result["idlist"],
+                "translation": result.get("querytranslation") or "",
+                "warnings": [str(v) for group in warnings.values() if isinstance(group, list) for v in group]
+                if isinstance(warnings, dict) else []}
 
     def fetch(self, registry: Registry, watch, since: date, per_page: int) -> list[dict]:
         q = (watch["query"] or "").strip()
         if not q:
             return []
-        term = f'({q}) AND ("{since:%Y/%m/%d}"[EDAT] : "3000"[EDAT])'
-        ids = self._ids(term, per_page)
+        ids = self._esearch(self._window(q, since), per_page)["idlist"]
         if not ids:
             return []
         xml = self._get("efetch.fcgi", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml"}).text
@@ -446,7 +497,7 @@ class PubMedSource:
             return []
         if since_year:
             term = f'({term}) AND ("{since_year}/01/01"[dp] : "3000"[dp])'
-        ids = self._ids(term, limit)
+        ids = self._esearch(term, limit)["idlist"]
         if not ids:
             return []
         xml = self._get("efetch.fcgi", {"db": "pubmed", "id": ",".join(ids), "retmode": "xml"}).text

@@ -4,10 +4,12 @@ from __future__ import annotations
 import secrets
 import threading
 
+import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from .. import chat, i18n, screening, signals, source_health, tracking, tracking_recovery, tracking_translate, trial
+from ..metadata import MetadataUnavailable
 
 
 def mount_tracking(app, config, registry, pipeline, render, csrf_token):
@@ -345,18 +347,33 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
         except (ValueError, OSError) as exc:
             return {"ok": False, "message": msg(exc)}
 
+    @app.post("/api/tracking/pubmed/preview")
+    def tracking_pubmed_preview(request: Request, body: dict):
+        check_desktop(request, body)
+        try:
+            src = tracking.PubMedSource(pipeline.metadata)
+            result = src.preview(body.get("query"), recent=body.get("recent") is True)
+        except ValueError as exc:
+            return {"ok": False, "message": msg(exc)}
+        except (MetadataUnavailable, httpx.HTTPError, RuntimeError):
+            return {"ok": False, "message": msg(ValueError("PubMed 预览失败，请检查网络和检索式。"))}
+        return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
+
     @app.post("/api/tracking/watches")
     def tracking_add_watch(request: Request, body: dict):
         check_desktop(request, body)
         try:
-            wid = tracking.add_query_watch(registry, body.get("label"), body.get("query"))
+            wid = tracking.add_query_watch(registry, body.get("label"), body.get("query"),
+                                           kind=body.get("kind", "query"))
         except ValueError as exc:
             return {"ok": False, "message": msg(exc)}
         return {"ok": True, "id": wid}
 
     @app.post("/api/tracking/watches/{wid}")
-    def tracking_watch(wid: int, body: dict):
+    def tracking_watch(request: Request, wid: int, body: dict):
         check(body)
+        if request.state.remote and registry.one("SELECT 1 FROM track_watches WHERE id=? AND kind='pubmed'", (wid,)):
+            raise HTTPException(403)
         if running() and (body.get("delete") or "query" in body):
             return {"ok": False, "message": msg(ValueError("正在检查中，请稍候"))}
         try:

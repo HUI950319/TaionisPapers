@@ -20,6 +20,91 @@
     } catch { return {ok: false, message: t("网络错误")}; }
   }
 
+  const pm = document.getElementById("tr-pubmed");
+  if (pm) {
+    const form = pm.querySelector("form");
+    const { query, label, term, op, field, recent } = form.elements;
+    const add = pm.querySelector("[data-pm-add]"), example = pm.querySelector("[data-pm-example]");
+    const preview = pm.querySelector("[data-pm-preview]"), result = pm.querySelector("[data-pm-result]");
+    const save = pm.querySelector("button[type=submit]"), error = pm.querySelector("[role=alert]");
+    let watchId, revision = 0;
+    const fail = message => { error.textContent = message; error.hidden = false; };
+    function invalidate() {
+      revision++;
+      error.hidden = result.hidden = true;
+      preview.disabled = false;
+      example.disabled = !!query.value.trim();
+      op.disabled = !example.disabled;
+    }
+    for (const button of root.querySelectorAll("[data-pm-open]")) {
+      button.addEventListener("click", () => {
+        form.reset();
+        watchId = button.closest("[data-watch]")?.dataset.watch;
+        label.value = button.dataset.label || "";
+        label.readOnly = !!watchId;
+        query.value = button.dataset.query || "";
+        invalidate();
+        pm.showModal();
+        (watchId ? query : term).focus();
+      });
+    }
+    pm.querySelector("[data-pm-close]").onclick = () => pm.close();
+    query.oninput = recent.onchange = invalidate;
+    example.onclick = () => { query.value = query.placeholder; invalidate(); };
+    term.onkeydown = e => {
+      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); add.click(); }
+    };
+    add.onclick = () => {
+      let value = term.value.trim();
+      if (!value) { term.focus(); return; }
+      if (/\s/.test(value) && !value.includes('"')) value = '"' + value + '"';
+      const previous = query.value.trim();
+      const next = (previous ? "(" + previous + ") " + op.value + " " : "") + value + "[" + field.value + "]";
+      if (next.length > query.maxLength) return fail(t("请输入检索式，最多 2000 个字符。"));
+      query.value = next;
+      term.value = "";
+      invalidate();
+      term.focus();
+    };
+    preview.onclick = async () => {
+      if (term.value.trim()) { term.focus(); return fail(t("请先加入检索词或清空检索词输入框。")); }
+      if (!query.reportValidity()) return;
+      const request = revision;
+      error.hidden = result.hidden = true;
+      preview.disabled = true;
+      const data = await post("/api/tracking/pubmed/preview", {query: query.value, recent: recent.checked});
+      if (revision !== request) return;
+      preview.disabled = false;
+      if (!data.ok) return fail(data.message || t("网络错误"));
+      pm.querySelector("[data-pm-count]").textContent = data.count.toLocaleString();
+      pm.querySelector("[data-pm-translation]").textContent = data.translation || data.term;
+      pm.querySelector("[data-pm-warn]").textContent = data.warnings.join(" · ");
+      const links = pm.querySelector("[data-pm-ids]");
+      links.replaceChildren();
+      for (const id of data.ids) {
+        const a = document.createElement("a");
+        a.href = "https://pubmed.ncbi.nlm.nih.gov/" + id + "/";
+        a.textContent = "PMID " + id;
+        a.target = "_blank"; a.rel = "noreferrer";
+        links.append(a);
+      }
+      result.hidden = false;
+    };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      if (save.disabled) return;
+      if (term.value.trim()) { term.focus(); return fail(t("请先加入检索词或清空检索词输入框。")); }
+      save.disabled = true;
+      const url = "/api/tracking/watches";
+      const data = watchId ? await post(url + "/" + watchId, {query: query.value})
+        : await post(url, {kind: "pubmed", label: label.value, query: query.value});
+      save.disabled = false;
+      if (!data.ok) return fail(data.message || t("保存失败"));
+      history.replaceState(history.state, "", "#tr-watches");
+      location.reload();
+    };
+  }
+
   const watches = document.getElementById("tr-watches");
   if (watches) {
     const reveal = () => {
