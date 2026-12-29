@@ -35,6 +35,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+layout = ["pymupdf-layout", "onnxruntime>=1.17", "numpy>=1.26", "pillow>=10"]
 dev = ["pytest>=8"]
 build = ["pyinstaller>=6.0", "pystray>=0.19", "pillow>=10", "pywebview>=5"]
 desktop = ["pywebview>=5", "pystray>=0.19", "pillow>=10"]

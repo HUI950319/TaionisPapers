@@ -47,7 +47,7 @@
         <div class="tbl-actions small">
           <a target="_blank" rel="noopener" href="/reader/{{ r.paper_id }}?page={{ part.page+1 }}">PDF · p.{{ part.page+1 }} ↗</a>
           <a download="Table-{{ card.index+1 }}-p{{ part.page+1 }}.png" href="{{ png }}">{{ _("下载图片") }}</a>
-          {% if part.ocr %}<span class="muted">OCR · PNG</span>{% else %}<a class="tbl-draft" href="{{ base }}.csv?revision={{ r.revision }}">{{ _("CSV 草稿") }}</a>{% endif %}
+          {% if part.ocr or part.rotate %}<span class="muted">{{ "OCR · " if part.ocr }}PNG</span>{% else %}<a class="tbl-draft" href="{{ base }}.csv?revision={{ r.revision }}">{{ _("CSV 草稿") }}</a>{% endif %}
         </div>
         <div class="small" role="status"></div>
         <a href="{{ png }}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" alt="{{ card.label }} · p.{{ part.page+1 }}" src="{{ png }}"></a>

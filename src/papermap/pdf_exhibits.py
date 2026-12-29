@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
-import sys
 from pathlib import Path
 from typing import NamedTuple
 
 import pymupdf
+
+from . import exhibit_layout, exhibit_settings
 
 Rect = pymupdf.Rect
 _PREFIX = r"(?:(?:Extended Data|Supplementary|Supplemental)\s+|e)?"
@@ -35,10 +35,14 @@ def _lines(page):
                            max(s["size"] for s in line["spans"]), i)
 
 
-def _scan(page):
+def _scan(page, language="eng", engine="layout", warnings=None):
     """Temporary OCR layer for image-only pages. No model downloads or PDF edits."""
-    data = Path(os.environ.get("TESSDATA_PREFIX") or Path(sys.prefix) / "share" / "tessdata")
-    if not (data / "eng.traineddata").is_file() or not hasattr(page, "get_layout"):
+    data = exhibit_settings.tessdata()
+    if language == "off":
+        return [], [], []
+    if not all((data / (code+".traineddata")).is_file() for code in language.split("+")):
+        if warnings is not None and "OCR" not in warnings:
+            warnings.append("OCR")
         return [], [], []
     # Limit the size of the temporary pixmap even for poster-sized pages.
     dpi = min(175, int(72 * (5_000_000 / max(1, page.rect.get_area())) ** .5))
@@ -46,17 +50,14 @@ def _scan(page):
         return [], [], []
     try:
         pix = page.get_pixmap(dpi=dpi)
-        buf = pix.pdfocr_tobytes(language="eng", tessdata=str(data))
+        buf = pix.pdfocr_tobytes(language=language, tessdata=str(data))
         with pymupdf.open(stream=buf, filetype="pdf") as temp:
             layer = temp[0]
-            layer.get_layout()
             scale = layer.rect.torect(page.rect)
-            areas = {"picture": [], "table": []}
-            for *coords, kind in getattr(layer, "layout_information", None) or []:
-                if kind in areas and len(coords) == 4:
-                    pad = 10 if kind == "picture" else 7
-                    region = (Rect(coords) * scale + (-pad, -pad, pad, pad)) & page.rect
-                    areas[kind].append(region)
+            areas = exhibit_layout.regions(layer, engine, warnings)
+            for kind, boxes in areas.items():
+                pad = 10 if kind == "picture" else 7
+                areas[kind] = [(r * scale + (-pad, -pad, pad, pad)) & page.rect for r in boxes]
             # OCR splits a caption at word gaps, even between the label and title.
             lines = []
             for ln in sorted(_lines(layer), key=lambda a: (round(a.box.y0, 0), a.box.x0)):
@@ -68,6 +69,8 @@ def _scan(page):
                 lines.append(line)
             return lines, areas["picture"], areas["table"]
     except (RuntimeError, ValueError, TypeError, OSError, ImportError) as exc:
+        if warnings is not None and "OCR" not in warnings:
+            warnings.append("OCR")
         logging.getLogger(__name__).warning("OCR skipped on page %d: %s", page.number+1, exc)
         return [], [], []
 
@@ -155,6 +158,10 @@ def _figure_box(page, caption, siblings, lines, art, *, previous=False):
     # adjacent panels, but a column of prose must not expand the selection.
     area = Rect(max(anchors, key=lambda r: (r.y1, r.get_area())))
     for r in sorted(candidates, key=lambda a: -a.y1):
+        # Running journal logos close to a chart are not extra panels.
+        if (r.y1 < .10*bounds.height and r.width < .20*bounds.width
+                and r.y1 < area.y0-10 and r.height < 40):
+            continue
         if r.y1 < area.y0-36 or r.x1 < area.x0-42 or r.x0 > area.x1+42:
             continue
         if r.x0 > caption.x1+32 and r.x0 > area.x1+10:
@@ -163,7 +170,15 @@ def _figure_box(page, caption, siblings, lines, art, *, previous=False):
     if area.width < 48 or area.height < 30:
         return None
     # Include nearby panel labels, tick text and legends drawn as PDF text.
-    margin = area + (-26, -12, 26, 18)
+    # Tiny vector tick labels and panel letters may be outlines, not text.
+    if len(candidates) >= 3 and area.width > bounds.width*.5:
+        band = area + (-30, -13, 20, 10)
+        for d in page.get_drawings():
+            glyph = d["rect"] * page.rotation_matrix
+            if (band.contains(glyph) and 1 < glyph.height < 12 and 1 < glyph.width < 15
+                    and top < glyph.y0 and glyph.y1 < y and left <= glyph.x0 and glyph.x1 <= right):
+                area |= glyph
+    margin = area + (-36, -12, 26, 18)
     for ln in lines:
         if (ln.box.y1 <= y+1 and ln.box.y0 >= top and left <= ln.box.x0 and ln.box.x1 <= right
                 and margin.contains(ln.box) and len(ln.text) <= 60
@@ -218,7 +233,68 @@ def _table_box(page, title, captions, art, rules):
     return tuple((area + (-3, -2, 3, 2)) & page.rect & Rect(0, y, page.rect.width, stop))
 
 
-def extract(pdf: Path) -> tuple[list[dict], list[dict]]:
+def _side_table(page, title, grids):
+    # Vertical text on an otherwise upright page. In this orientation the
+    # matching horizontal rules are vertical. Exclude the adjacent prose column.
+    bars = sorted((r for d in page.get_drawings() if (r := d["rect"] * page.rotation_matrix).width < 3
+                   and r.height >= 100 and r.x0 >= title.x1-1), key=lambda r: r.x0)
+    for start in bars:
+        if start.x0 > title.x1+36 or start.y0 > title.y1 or start.y1 < title.y0:
+            continue
+        ends = [r for r in bars if r.x0 > start.x0+25 and abs(r.y0-start.y0) < 5
+                and abs(r.y1-start.y1) < 5]
+        if ends:
+            return tuple(Rect(start.x0-2, start.y0-3, ends[-1].x1+2, start.y1+3) & page.rect)
+    for r in grids:
+        if abs(r.x0-title.x1) <= 32 and r.height > 100 and r.width > 30 and r.y0 < title.y1 and r.y1 > title.y0:
+            return tuple((r + (-3,-3,3,3)) & page.rect)
+    return None
+
+
+def _alternate_figure(page, box, art, pictures, captions):
+    # Side captions have a panel aligned to their top edge in the other column.
+    for r in [*pictures, *art]:
+        if (r.width >= 90 and r.height >= 55 and abs(r.y0-box.y0) <= 16
+                and (0 <= box.x0-r.x1 <= 32 or 0 <= r.x0-box.x1 <= 32)
+                and not any(b != box and 0 < b.y0-r.y1 < 36 and b.intersects(r+(-1,0,1,36))
+                            for _, _, b, _ in captions)):
+            return tuple((r+(-4,-4,4,4)) & page.rect)
+    # Some publishers print the legend above a plot. Require a layout prediction.
+    for r in pictures:
+        if (r.width >= 90 and r.height >= 55 and 0 <= r.y0-box.y1 <= 42
+                and r.x0 <= box.x1+24 and r.x1 >= box.x0
+                and not any(k is FIGURE and 0 < b.y0-r.y1 < 36 and b.x0 < r.x1 and b.x1 > r.x0
+                            for k, _, b, _ in captions)):
+            return tuple((r+(-8,-7,8,7)) & page.rect & Rect(0, box.y1, page.rect.width, page.rect.height))
+    return None
+
+
+def _expand_panels(page, box, rect, art, lines, pictures):
+    # A small bottom panel can belong to a tall composite separated by white gaps.
+    area = Rect(rect)
+    for r in pictures:
+        if (r.y1 <= box.y0+2 and (area & r).get_area() > .6*area.get_area()
+                and r.height > 1.5*area.height):
+            return tuple((r+(-4,-4,4,4)) & page.rect & Rect(0, 0, page.rect.width, box.y0))
+    panels = [r for r in art if r.y0 > .1*page.rect.height and r.y1 <= box.y0 and
+              r.width >= 80 and r.height >= 36 and r.x0 >= box.x0-16 and r.x1 <= box.x1+16]
+    if len(panels) < 4:
+        return rect
+    for r in sorted(panels, key=lambda a: -a.y1):
+        if (area+(-55,-95,55,0)).intersects(r):
+            area |= r
+    if area.height < 2*Rect(rect).height:
+        return rect
+    margin = area + (-10, -35, 10, 4)
+    for ln in lines:
+        if margin.contains(ln.box):
+            if len(ln.text) > 75 or FIGURE.match(ln.text) or TABLE.match(ln.text):
+                return rect
+            area |= ln.box
+    return tuple((area + (-4,-4,4,4)) & page.rect)
+
+
+def extract(pdf: Path, *, engine="layout", language="eng", warnings=None) -> tuple[list[dict], list[dict]]:
     from .ocr import scan_like
 
     results, tables = {}, {}
@@ -229,7 +305,10 @@ def extract(pdf: Path) -> tuple[list[dict], list[dict]]:
                        and not any(FIGURE.match(line.text) or TABLE.match(line.text) for line in lines)
                        and scan_like(page))
             if scanned:
-                lines, pictures, grids = _scan(page)
+                if engine == "layout" and language == "eng" and warnings is None:
+                    lines, pictures, grids = _scan(page)
+                else:
+                    lines, pictures, grids = _scan(page, language, engine, warnings)
             captions = list(_captions(lines, scanned=scanned))
             if not captions:
                 continue
@@ -239,15 +318,34 @@ def extract(pdf: Path) -> tuple[list[dict], list[dict]]:
             if (scanned and not art and len(captions) == len(siblings) == 1
                     and siblings[0].y0 > 40 and not any(ln.box.y1 < siblings[0].y0 for ln in lines)):
                 art = _isolated_plot(page, siblings[0])
+            # Native pages use layout only for ambiguous candidates. Never run
+            # OCR on these pages, and never create items without a numbered caption.
+            regions = {"picture": pictures, "table": grids} if scanned else None
+
+            def layout(key):
+                nonlocal regions
+                if regions is None:
+                    regions = exhibit_layout.regions(page, engine, warnings)
+                return regions[key]
+
             for kind, label, box, text in captions:
                 if kind is TABLE:
-                    rect = _table_box(page, box, captions, grids if scanned else art, rules)
+                    sideways = box.height > max(65, box.width * 3)
+                    if sideways:
+                        rect = _side_table(page, box, layout("table"))
+                    else:
+                        rect = _table_box(page, box, captions, grids if scanned else art, rules)
+                        if not rect and not scanned:
+                            rect = _table_box(page, box, captions, layout("table"), [])
                     if rect:
                         table = tables.setdefault(label.casefold(), dict(label=label, legend=text, parts=[]))
                         parts = table["parts"]
                         if not parts or (page.number == parts[-1]["page"] + 1 and
                                          re.search(r"continued|cont[.’']?d|续", text, re.I)):
-                            parts.append(dict(page=page.number, rect=rect, ocr=scanned))
+                            part = dict(page=page.number, rect=rect, ocr=scanned)
+                            if sideways:
+                                part["rotate"] = 90
+                            parts.append(part)
                     continue
                 if scanned:
                     label = re.sub(r"(FIGURE|Figure|Fig\.)(?=\d)", r"\1 ", label)
@@ -256,6 +354,13 @@ def extract(pdf: Path) -> tuple[list[dict], list[dict]]:
                     continue
                 num = page.number
                 rect = _figure_box(page, box, siblings, lines, art)
+                if not rect:
+                    rect = _alternate_figure(page, box, art, layout("picture"), captions)
+                    if not rect and not scanned:
+                        rect = _figure_box(page, box, siblings, lines, layout("picture"))
+                elif (len(captions) == 1 and box.width > page.rect.width*.6 and
+                      Rect(rect).height < 80 and box.y0 > page.rect.height*.45):
+                    rect = _expand_panels(page, box, rect, art, lines, layout("picture"))
                 if rect is None and num and box.y0 <= page.rect.height * .15:
                     num -= 1
                     prev = doc[num]

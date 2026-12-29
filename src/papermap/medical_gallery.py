@@ -125,7 +125,7 @@ def resolve(registry, pipeline, refs, *, minimum=2):
             parts = []
             for i, part in enumerate(table["parts"]):
                 name = f"paper-{pid}-table-{num+1}-p{part['page']+1}"
-                crop = dict(id=name, paper_id=pid, page=part["page"], revision=rev,
+                crop = dict(id=name, paper_id=pid, page=part["page"], revision=rev, rotate=part.get("rotate", 0),
                             **dict(zip(("x0", "y0", "x1", "y1"), part["rect"])))
                 parts.append(dict(page=part["page"]+1, crop=crop,
                                   url=f"/api/tables/{pid}/{num}/{i}.png?revision={rev}"))

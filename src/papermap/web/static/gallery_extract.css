@@ -1,0 +1,55 @@
+.gx { max-width:1260px; margin:0 auto 40px; container-type:inline-size; --line:color-mix(in srgb,var(--fg) 15%,transparent); --fig:#068369; --tbl:#386ace; }
+.gx [hidden] { display:none!important; }
+.gx header,.gx-settings,.gx-bar,.gx-tools,#gx-items,#gx-new { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.gx header { margin-bottom:14px; gap:16px; }
+.gx h2 { font-size:22px; margin:0 auto 0 0; }
+.gx header a,.gx button,.gx select,.gx input,.gx textarea,.gx nav { font-size:13px; }
+.gx-settings,.gx-inspector,.gx-view { padding:15px; border:1px solid var(--line); border-radius:14px; background:var(--card); min-width:0; }
+.gx-settings { align-items:end; gap:10px; }
+.gx-settings label { flex:1 1 112px; min-width:0; display:grid; gap:4px; font-size:12px; color:var(--muted); }
+.gx-settings label:first-child { flex-grow:2; flex-basis:180px; }
+.gx input,.gx select,.gx textarea { min-width:0; width:100%; height:34px; margin:0; padding:5px 8px; color:var(--fg); border:1px solid var(--line); border-radius:8px; background:var(--card); }
+.gx textarea { height:auto; resize:vertical; }
+.gx button { min-height:34px; margin:0; padding:5px 10px; border-radius:8px; }
+.gx-settings p { flex-basis:100%; margin:0; line-height:1.5; }
+.gx-bar { margin:14px 0; }
+#gx-paper { flex:1 1 240px; text-overflow:ellipsis; }
+#gx-status:not(:empty) { padding:10px 12px; margin:10px 0; font-size:13px; background:var(--side-hover); border-radius:8px; }
+.gx-work { display:grid; gap:14px; grid-template-columns:minmax(0,1fr) minmax(275px,32%); align-items:start; }
+.gx-inspector { grid-area:1/2; }
+.gx-inspector strong { font-size:14px; margin-right:auto; }
+#gx-items { margin:12px 0; max-height:300px; overflow:auto; gap:5px; }
+#gx-items button { flex:1 0 115px; display:flex; justify-content:space-between; align-items:center; gap:10px; border:1px solid var(--line); border-left:3px solid var(--ink); background:transparent; color:var(--fg); overflow-wrap:anywhere; }
+#gx-items button[aria-pressed=true] { border-color:var(--ink); background:color-mix(in srgb,var(--ink) 10%,transparent); font-weight:600; }
+#gx-items small { color:var(--muted); white-space:nowrap; }
+#gx-caption { font-size:13px; overflow-wrap:anywhere; max-height:130px; overflow:auto; line-height:1.55; }
+#gx-new select { flex:1; }
+#gx-label { flex:2; }
+.gx-view { background:var(--side-hover); padding:10px; }
+.gx nav { margin:0 0 10px; gap:6px; }
+#gx-page { width:59px; }
+.gx-key,.gx [data-kind=f] { --ink:var(--fig); }
+.gx-key.table,.gx [data-kind=t] { --ink:var(--tbl); }
+.gx-key:before { display:inline-block; width:9px; height:9px; background:var(--ink); border-radius:2px; margin-right:4px; content:''; }
+#gx-pdf { margin-left:auto; }
+#gx-canvas { position:relative; background:white; box-shadow:0 1px 6px #10172612; }
+#gx-img { width:100%; height:100%; display:block; user-select:none; }
+#gx-boxes { position:absolute; inset:0; }
+#gx-boxes.draw { touch-action:none; cursor:crosshair; user-select:none; }
+#gx-boxes .gx-box { position:absolute; border:2px dashed var(--ink); padding:0; color:white; background:transparent; min-height:0; border-radius:2px; box-sizing:border-box; }
+#gx-boxes .gx-box[aria-pressed=true],#gx-boxes .draft { border-style:solid; background:color-mix(in srgb,var(--ink) 7%,transparent); }
+#gx-boxes .draft { --ink:#e27717; pointer-events:none; }
+.gx-box span { position:absolute; bottom:100%; right:-2px; font-size:11px; background:var(--ink); padding:1px 5px; white-space:nowrap; }
+.draw .gx-box { pointer-events:none; opacity:.35; }
+.draw .gx-box span { display:none; }
+.draw .gx-box.draft { opacity:1; }
+@container (max-width:800px) {
+  .gx-work { display:flex; flex-direction:column; gap:10px; }
+  .gx-inspector,.gx-view { width:100%; box-sizing:border-box; padding:10px; }
+  #gx-items { max-height:120px; }
+  #gx-caption { max-height:62px; margin:6px 0; }
+  .gx-settings { padding:10px; gap:6px; }
+  .gx-settings label:first-child { flex-basis:202px; }
+  .gx-settings label:nth-child(3) { flex-basis:150px; }
+  .gx-bar { margin:10px 0; }
+}

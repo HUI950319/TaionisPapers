@@ -15,6 +15,7 @@
   <header class="gal-head">
     <h2>{{ _("图表库") }}</h2>
     <span class="gal-total">{{ paper_count }} {{ _("篇论文") }}</span>
+    <a class="small" href="/gallery/extract{% if p.paper %}?paper={{ p.paper }}{% endif %}">{{ _("图表提取") }}</a>
     {% if history %}
     <details class="gal-history">
       <summary>{{ _("解读记录") }} · {{ history|length }}</summary>
@@ -108,7 +109,8 @@
       <div class="gal-paper-head">
         <h3><a href="/?id={{ r.paper_id }}">{{ r.first_author or '?' }} {{ r.year or '' }}</a></h3>
         <span class="gal-stats">{% if group.figures %}{{ group.figures }} {{ _("图") }}{% endif %}{% if group.figures and group.tables %} · {% endif %}{% if group.tables %}{{ group.tables }} {{ _("表") }}{% endif %}</span>
-        <a class="gal-open" href="{{ link(paper=r.paper_id,tab='all',scope='',q='',year=0,category='') }}">{{ _("本篇图表与 PMC") }} →</a>
+        <a class="gal-open" href="/gallery/extract?paper={{ r.paper_id }}">{{ _("预览与框选") }}</a>
+        <a class="small" href="{{ link(paper=r.paper_id,tab='all',scope='',q='',year=0,category='') }}">{{ _("本篇图表与 PMC") }} →</a>
       </div>
       <a class="gal-title" href="/?id={{ r.paper_id }}">{{ r.title }}</a>
       {% endif %}

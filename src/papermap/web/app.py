@@ -1149,6 +1149,8 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
 
     from .table_routes import mount_tables
     mount_tables(app, config, registry, pipeline, json_body)
+    from .exhibit_routes import mount_exhibits
+    mount_exhibits(app, config, registry, pipeline, json_body, render)
     from .medical_gallery_routes import mount_gallery_readings
     mount_gallery_readings(app, config, registry, pipeline, json_body, render)
 
@@ -1226,7 +1228,10 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
             f, pdf = figure_row(fid, revision)
             if pdf is None:
                 raise HTTPException(404)
+            from .. import exhibit_settings
             scale = min((1.0, 2.0, 3.0), key=lambda s: abs(s - scale))
+            if scale == 2:
+                scale = exhibit_settings.scale(registry, scale)
             png = figmod.image(pdf, f, config.data_dir / "cache" / "figures", scale)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc

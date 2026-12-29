@@ -107,10 +107,11 @@ def mount_tables(app, config, registry, pipeline, json_body):
                 return Response(tr("未检测到可可靠定位的单元格，请查看原表或使用 PMC 数据。"), status_code=422,
                                 media_type="text/plain")
             return csv(rows, name+"-draft")
-        crop = dict(paper_id=paper_id, id=name, page=item["page"], revision=revision,
+        crop = dict(paper_id=paper_id, id=name, rotate=item.get("rotate", 0), page=item["page"], revision=revision,
                     **dict(zip(("x0", "y0", "x1", "y1"), item["rect"])))
         try:
-            png = figures.image(pdf, crop, config.data_dir / "cache" / "tables", 2.5)
+            from ..exhibit_settings import scale
+            png = figures.image(pdf, crop, config.data_dir / "cache" / "tables", scale(registry, 2.5))
         except ValueError as exc:
             raise HTTPException(409) from exc
         return FileResponse(png, media_type="image/png", headers={"Cache-Control": "private, no-cache"})

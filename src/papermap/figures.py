@@ -12,7 +12,7 @@ from pathlib import Path
 import pymupdf
 
 from .config import Config
-from . import pdf_tasks
+from . import exhibit_review as review, exhibit_settings, pdf_tasks
 from .evidence import document_revision
 from .i18n import L
 from .llm import LLMClient
@@ -59,7 +59,10 @@ CREATE TABLE IF NOT EXISTS medical_figure_readings (
 
 
 def ensure_schema(registry: Registry) -> None:
+    from . import gallery_marks
     registry.ensure_schema(SCHEMA)
+    registry.ensure_schema(gallery_marks.SCHEMA)
+    registry.ensure_schema(review.SCHEMA)
 
 
 # Plot types named in figure legends, for filtering the gallery when looking for drawing references.
@@ -156,14 +159,16 @@ READING_ROWS = ("SELECT f.*, m.source_key AS medical_key, m.explanation AS medic
 STALE_FIGURE = "图表已更新，请刷新页面后重新打开。"
 
 
+_CURRENT = ("SELECT 1 FROM paper_exhibits e JOIN figures_state s ON s.paper_id=e.paper_id "
+            "WHERE e.paper_id=? AND e.revision=? AND e.version=? AND s.signature=e.revision")
+
+
 def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None = None, force: bool = False) -> int:
     ensure_schema(registry)
     revision = revision or document_revision(pdf)
     state = registry.one("SELECT signature FROM figures_state WHERE paper_id=?", (paper_id,))
-    current = ("SELECT 1 FROM paper_exhibits e JOIN figures_state s ON s.paper_id=e.paper_id "
-               "WHERE e.paper_id=? AND e.revision=? AND e.version=? AND s.signature=e.revision")
     key = (paper_id, revision, INDEX_VERSION)
-    if not force and registry.one(current, key):
+    if not force and registry.one(_CURRENT, key):
         return 0
 
     # Older libraries stored size and mtime. Upgrade a matching index in place so
@@ -175,17 +180,31 @@ def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None =
         if not sources or any(row["sha256"] == revision for row in sources):
             updated = registry.execute("UPDATE figures_state SET signature=? WHERE paper_id=? AND signature=?",
                                        (revision, paper_id, state["signature"]))
-            if updated.rowcount and registry.one(current, key):
+            if updated.rowcount and registry.one(_CURRENT, key):
                 return 0
 
-    figs, tables = pdf_tasks.run(extract, pdf)
+    opts = exhibit_settings.load(registry)
+    args = {k: opts[k] for k in ("engine", "language") if opts[k] != exhibit_settings.DEFAULT[k]}
+    detected = pdf_tasks.run(extract, pdf, **args)
+    return publish(registry, paper_id, pdf, revision, detected, force=force)
+
+
+def publish(registry, paper_id, pdf, revision, detected, *, force=True, expected=None, correction=None):
+    key = (paper_id, revision, INDEX_VERSION)
     if document_revision(pdf) != revision:  # warm any cold digest before taking the write lock
         raise ValueError(STALE_FIGURE)
     with registry.transaction() as db:
         if document_revision(pdf) != revision:
             raise ValueError(STALE_FIGURE)
-        if not force and db.execute(current, key).fetchone():
+        if not force and db.execute(_CURRENT, key).fetchone():
             return 0
+        before = review.existing(db, paper_id, revision)
+        if expected is not None and review.digest(before) != expected:
+            raise ValueError(STALE_FIGURE)
+        if correction:
+            review.override(db, paper_id, revision, *correction)
+        figs, tables = review.merge(db, paper_id, revision, detected, before)
+        prior = {item["label"]: item for item in before[0]}
         # A paper can switch between PDFs. Keep its IDs and explanations tied
         # to the version that produced them, including when the reader switches back.
         db.execute("INSERT OR REPLACE INTO figure_history(id,paper_id,revision,label,explanation,model) "
@@ -195,31 +214,18 @@ def sync(registry: Registry, paper_id: int, pdf: Path, *, revision: str | None =
                              "COALESCE((SELECT MAX(id) FROM figure_history),0))").fetchone()[0]
         previous = {r["label"]: r for r in db.execute("SELECT * FROM figure_history WHERE paper_id=? AND revision=?",
                                                       (paper_id, revision))}
-        # Manual crops and annotated figures survive a change of detector.
-        known = {f["label"] for f in figs}
-        for row in db.execute(
-            "SELECT f.* FROM figures f JOIN figures_state s ON s.paper_id=f.paper_id "
-            "WHERE f.paper_id=? AND s.signature=? AND (f.explanation IS NOT NULL "
-            "OR EXISTS(SELECT 1 FROM figure_crops c WHERE c.paper_id=f.paper_id AND c.revision=s.signature AND c.label=f.label) "
-            "OR EXISTS(SELECT 1 FROM figure_refs r WHERE r.paper_id=f.paper_id AND r.label=f.label))",
-            (paper_id, revision),
-        ):
-            if row["label"] not in known:
-                figs.append(dict(label=row["label"], legend=row["legend"], page=row["page"],
-                                 rect=[row[k] for k in ("x0", "y0", "x1", "y1")]))
         db.execute("DELETE FROM figures WHERE paper_id=?", (paper_id,))
         for f in figs:
-            crop = db.execute("SELECT * FROM figure_crops WHERE paper_id=? AND revision=? AND label=?",
-                              (paper_id, revision, f["label"])).fetchone()
-            if crop:
-                f.update(page=crop["page"], rect=[crop[k] for k in ("x0","y0","x1","y1")])
             old = previous.get(f["label"])
             if old is None:
                 last_id += 1
+            prev = prior.get(f["label"])
+            changed = prev and (prev["page"] != f["page"] or prev["rect"] != list(f["rect"]))
             db.execute("INSERT INTO figures(id,paper_id,label,page,x0,y0,x1,y1,legend,explanation,model,created_at) "
                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                        (old["id"] if old else last_id, paper_id, f["label"], f["page"], *f["rect"], f["legend"],
-                        old["explanation"] if old else None, old["model"] if old else None, now_iso()))
+                        old["explanation"] if old and not changed else None,
+                        old["model"] if old and not changed else None, now_iso()))
         db.execute("INSERT OR REPLACE INTO figures_state VALUES (?,?)", (paper_id, revision))
         db.execute("INSERT OR REPLACE INTO paper_exhibits VALUES (?,?,?,?)",
                    (*key, json.dumps(tables, ensure_ascii=False)))
@@ -231,13 +237,15 @@ def image(pdf: Path, fig, cache_dir: Path, scale: float = 2.0) -> Path:
     if document_revision(pdf) != revision:
         raise ValueError(STALE_FIGURE)
     bounds = tuple(fig[k] for k in ("page", "x0", "y0", "x1", "y1"))
-    crop_key = hashlib.sha256(repr(bounds).encode()).hexdigest()[:16]
+    rotate = fig["rotate"] if "rotate" in fig.keys() else 0
+    crop_key = hashlib.sha256(repr((bounds, rotate)).encode()).hexdigest()[:16]
     out = cache_dir / str(fig["paper_id"]) / revision / f"{fig['id']}-{scale}-{crop_key}.png"
     if out.exists():
         return out
     with pymupdf.open(pdf) as doc:
-        pix = doc[fig["page"]].get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False,
-                                         clip=pymupdf.Rect(fig["x0"], fig["y0"], fig["x1"], fig["y1"]))
+        clip = pymupdf.Rect(fig["x0"], fig["y0"], fig["x1"], fig["y1"])
+        zoom = min(scale, (24_000_000/max(1, clip.get_area()))**.5, 10000/max(1, clip.width, clip.height))
+        pix = doc[fig["page"]].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotate), alpha=False, clip=clip)
         data = pix.tobytes("png")
     if document_revision(pdf) != revision:
         raise ValueError(STALE_FIGURE)

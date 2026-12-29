@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}{{ _("图表提取") }} - Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/gallery_extract.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+<div class="gx" data-doc="{{ doc|tojson|forceescape }}">
+  <header>
+    <a href="/gallery">← {{ _("图表库") }}</a>
+    <h2>{{ _("图表提取") }}</h2>
+    {% if doc %}<a href="/gallery?paper={{ paper }}">{{ _("本篇图表") }} →</a>{% endif %}
+  </header>
+  <div class="gx-settings">
+    <label>{{ _("识别方式") }}
+      <select id="gx-engine">
+        {% for val,title in [('rules',_('基础规则')),('layout',_('自动 · PyMuPDF Layout')),('yolo','DocLayout-YOLO')] %}
+        <option value="{{ val }}" {{ 'selected' if prefs.engine==val }} {{ 'disabled' if val=='yolo' and not caps.yolo }}>{{ title }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>{{ _("扫描页 OCR") }}
+      <select id="gx-language">
+        {% for val,title in [('off',_('关闭')),('eng',_('英语')),('chi_sim',_('简体中文')),('chi_sim+eng',_('中英混合'))] %}
+        <option value="{{ val }}" {{ 'selected' if prefs.language==val }} {{ 'disabled' if val not in caps.languages }}>{{ title }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>{{ _("图表大图分辨率") }}
+      <select id="gx-dpi">
+        {% for val in (0,144,216,288) %}<option value="{{ val }}" {{ 'selected' if prefs.dpi==val }}>{{ val ~ ' DPI' if val else _('默认') }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="button" id="gx-save" class="secondary">{{ _("保存为默认") }}</button>
+    <p class="small muted">{{ _("设置用于新识别。原有图表可逐篇预览后更新，保留手动框选。") }}
+      {% if not caps.layout %}{{ _("未检测到 PyMuPDF Layout，将使用可用的本地规则。") }}{% endif %}
+      {% if not caps.yolo %}{{ _("未安装本地 DocLayout-YOLO 模型或运行环境。") }}{% endif %}
+    </p>
+  </div>
+  {% if doc %}
+  <div class="gx-bar">
+    <select id="gx-paper" aria-label="{{ _('选择论文') }}">
+      {% for row in papers %}<option value="{{ row.id }}" {{ 'selected' if paper==row.id }}>{{ row.first_author or '' }} {{ row.year or '' }} · {{ row.title }}</option>{% endfor %}
+    </select>
+    <button id="gx-preview">{{ _("预览识别") }}</button>
+    <button id="gx-apply" hidden>{{ _("采用结果") }}</button>
+    <button id="gx-cancel" class="secondary" hidden>{{ _("放弃预览") }}</button>
+  </div>
+  {% else %}<p>{{ _("请先导入 PDF。") }}</p>{% endif %}
+  <div id="gx-status" role="status" aria-live="polite"></div>
+  {% if doc %}
+  <div class="gx-work">
+    <section class="gx-inspector">
+      <div class="gx-tools">
+        <strong id="gx-count"></strong>
+        <button id="gx-add" class="secondary">＋ {{ _("补录图表") }}</button>
+      </div>
+      <div id="gx-items" aria-label="{{ _('图表列表') }}"></div>
+      <p id="gx-caption"></p>
+      <div class="gx-tools">
+        <button id="gx-crop" class="secondary">{{ _("重新框选") }}</button>
+        <button id="gx-append" class="secondary">{{ _("追加续表") }}</button>
+      </div>
+      <div id="gx-form" hidden>
+        <div id="gx-new">
+          <select id="gx-kind" aria-label="{{ _('图表类型') }}"><option value="f">{{ _("图片") }}</option><option value="t">{{ _("表格") }}</option></select>
+          <input id="gx-label" maxlength="64" aria-label="{{ _('新图表编号') }}" placeholder="Fig. 1">
+          <textarea id="gx-legend" rows="2" maxlength="3000" aria-label="{{ _('图注或表题') }}" placeholder="{{ _('图注或表题') }}"></textarea>
+        </div>
+        <p class="small">{{ _("在原页拖动框选，可重复绘制。确认后保存至本篇图表。") }}</p>
+        <div class="gx-tools">
+          <button id="gx-submit" disabled>{{ _("保存框选") }}</button>
+          <button id="gx-abort" class="secondary">{{ _("取消") }}</button>
+        </div>
+      </div>
+    </section>
+    <section class="gx-view">
+      <nav class="gx-tools">
+        <button id="gx-prev" class="secondary" aria-label="{{ _('上一页') }}">‹</button>
+        <input id="gx-page" aria-label="{{ _('页码') }}" type="number" min="1" max="{{ doc.pages|length }}">
+        <span>/ {{ doc.pages|length }}</span>
+        <button id="gx-next" class="secondary" aria-label="{{ _('下一页') }}">›</button>
+        <span class="gx-key">{{ _("图片") }}</span><span class="gx-key table">{{ _("表格") }}</span>
+        <a id="gx-pdf" target="_blank" rel="noopener">PDF ↗</a>
+      </nav>
+      <div id="gx-canvas"><img id="gx-img" alt="{{ _('PDF 原页') }}" draggable="false"><div id="gx-boxes"></div></div>
+    </section>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/gallery_extract.js?v={{ static_v }}"></script>{% endblock %}
