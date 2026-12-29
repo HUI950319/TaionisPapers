@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS mcp_read_credentials (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     digest TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS medical_mcp_credentials (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    digest TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS extension_api_credentials (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     digest TEXT NOT NULL

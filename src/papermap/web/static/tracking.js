@@ -198,11 +198,38 @@
   const panel = document.getElementById("tr-network");
   const diagnose = document.getElementById("tr-diagnose");
   const retryButtons = root.querySelectorAll?.("[data-retry-source]") || [];
+  const firstButtons = root.querySelectorAll?.("[data-first-watch]") || [];
   const enableChecks = yes => {
     run.disabled = !yes;
     for (const btn of retryButtons) btn.disabled = !yes;
+    for (const btn of firstButtons) btn.disabled = !yes;
     if (diagnose) diagnose.disabled = !yes;
   };
+  const controlForm = document.getElementById("tr-control-form");
+  if (controlForm) {
+    if (location.hash === "#tr-control") document.getElementById("tr-control").open = true;
+    controlForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      const save = controlForm.querySelector("button"), error = controlForm.querySelector("[role=alert]");
+      if (save.disabled) return;
+      const daily_limits = {};
+      for (const kind of ["rank", "review", "read"]) {
+        const input = controlForm.elements.namedItem(kind);
+        daily_limits[kind] = input.value === "" ? null : input.valueAsNumber;
+      }
+      error.hidden = true;
+      save.disabled = true;
+      const result = await post("/api/tracking/control", {daily_limits, daily_time: controlForm.elements.daily_time.value});
+      if (!result.ok) {
+        error.textContent = result.message || t("保存失败");
+        error.hidden = false;
+        save.disabled = false;
+        return;
+      }
+      history.replaceState(history.state, "", "#tr-control");
+      location.reload();
+    });
+  }
   if (panel) {
     const opener = document.getElementById("tr-network-open");
     const auto = document.getElementById("tr-auto");
@@ -295,12 +322,13 @@
       live.hidden = false;
     }
   }
-  async function checkSources(source) {
+  async function checkSources(source, watchId) {
     if (run.disabled) return;
     const label = run.textContent;
     enableChecks(false);
     run.textContent = t("检查中…");
-    const j = await post("/api/tracking/run", source ? {retry_source:source} : {force:true});
+    const body = watchId ? {watch_id: watchId} : source ? {retry_source:source} : {force:true};
+    const j = await post("/api/tracking/run", body);
     if (j.ok) { waitDone(); return; }
     say(j.message || t("操作失败"));
     enableChecks(true);
@@ -308,6 +336,10 @@
   }
   run.addEventListener("click", () => checkSources(""));
   for (const btn of retryButtons) btn.addEventListener("click", () => checkSources(btn.dataset.retrySource));
+  for (const btn of firstButtons) btn.addEventListener("click", () => {
+    if (btn.closest("#tr-control")) history.replaceState(history.state, "", "#tr-control");
+    checkSources("", Number(btn.dataset.firstWatch));
+  });
   if (run.disabled) waitDone();
 
   const here = root.dataset.status;
@@ -316,6 +348,11 @@
   // Only confirmed changes shift the following page and the tab counts.
   function moveOut(card, to, readOnly = false) {
     if (to === here) return;
+    const priority = document.getElementById("tr-priority");
+    if (priority) {
+      priority.querySelector(`[data-priority="${card.dataset.cand}"]`)?.remove();
+      if (!priority.querySelector("[data-priority]")) priority.querySelector("[data-priority-done]").hidden = false;
+    }
     if (!readOnly) { bump(here, -1); bump(to, +1); }
     const list = card.parentElement;
     // Moving a displayed candidate out shifts the following results one row earlier.
@@ -382,9 +419,10 @@
         if (!j.ok) { say(j.message || t("操作失败")); return; }
         if (action !== "take") { moveOut(card, action); return; }
         if (j.already) { moveOut(card, "imported"); say(t("这篇已经在文献库里了")); return; }
-        moveOut(card, "wanted");
+        if (j.checking) say(t("正在找公开免费的 PDF…"));
+        else moveOut(card, "wanted");
         if (await followTake(cid, dest)) {
-          if (here === "wanted") moveOut(card, "imported");
+          if (j.checking || here === "wanted") moveOut(card, "imported");
           else { bump("wanted", -1); bump("imported", 1); }
         }
       } finally {
@@ -404,7 +442,7 @@
       }
       const j = await post(`/api/tracking/watches/${id}`, body);
       if (!j.ok) { say(j.message || t("操作失败")); return; }
-      say(t("已保存，下次检查生效")); if (body.delete) location.reload();
+      say(t("已保存，下次检查生效")); location.reload();
     }
   });
   root.addEventListener("change", async e => {
@@ -413,6 +451,7 @@
     const j = await post(`/api/tracking/watches/${box.dataset.watch}`, { enabled: w.checked });
     if (!j.ok) { say(j.message || t("操作失败")); w.checked = !w.checked; return; }
     box.classList.toggle("off", !w.checked);
+    if (controlForm) location.reload();
   });
 
   // Server-rendered buttons can be visible before this script loads.
@@ -525,8 +564,10 @@
       for (const button of bar.querySelectorAll("[data-lens-score]")) {
         const price = button.querySelector("[data-price]");
         if (price) {
-          const calls = button.dataset.lensScore === "300" ? Math.min(10, quote.calls) : quote.calls;
-          const cost = quote.calls ? quote.cost * calls / quote.calls : 0;
+          const estimate = button.dataset.lensScore === "300"
+            ? await fetch(`/api/tracking/lenses/${bar.dataset.lens}/estimate?n=300`).then(r => r.json()) : quote;
+          if (!estimate.ok) throw Error();
+          const { calls, cost } = estimate;
           price.textContent = quote.subscription ? " · " + calls + " " + t("次调用（订阅额度）")
             : " · " + calls + " " + t("次调用") + " ≈ $" + cost.toFixed(3);
         }
@@ -553,7 +594,12 @@
       await new Promise(r => setTimeout(r, 2000));
       const st = await fetch(`/api/tracking/lenses/${id}/status`).then(r => r.json()).catch(() => ({}));
       const done = bar && bar.querySelector("[data-lens-done]"); if (done && st.done != null) done.textContent = st.done;
-      if (!st.running) { if (st.error) say(st.error); reload(); return; }
+      if (!st.running) {
+        if (st.error) say(st.error);
+        else if (st.limited) say(t("今日复筛已达上限，未处理的候选仍可稍后打分。"));
+        reload();
+        return;
+      }
     }
   }
   if (bar) {

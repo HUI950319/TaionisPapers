@@ -1,0 +1,200 @@
+{% extends "base.html" %}
+{% block title %}{{ _("医学证据矩阵") }} - Taionis Papers{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/medical-matrix.css?v={{ static_v }}">
+<link rel="stylesheet" href="/static/medical-gaps.css?v={{ static_v }}">
+{% endblock %}
+{% block content %}
+{% if not request.state.remote %}
+{% from "_showjcr.html" import journal with context %}
+{% macro count_cell(p, count, state, test='') %}
+  <td>{% if count %}<button type="button" class="secondary mx-cell" data-number="{{ p.number }}"
+    data-state="{{ state }}" data-test="{{ test }}" aria-label="P{{ p.number }} · {{ test_labels[test] if test else states[state] }} · {{ count }}">{{ count }}</button>
+    {% else %}<span class="muted">0</span>{% endif %}</td>
+{% endmacro %}
+{% macro source(r, page) %}
+  {% if r.state == 'stale' %}PDF {{ page }}
+  {% else %}<a target="_blank" rel="noopener" href="/reader/{{ r.paper_id }}?page={{ page }}">PDF {{ page }} ↗</a>{% endif %}
+{% endmacro %}
+{% macro exhibit(g, number, named) %}
+  <div class="mx-exhibit">
+    <label><input type="checkbox" value="{{ g.ref }}" data-pick="P{{ number }} · {{ g.label }}">
+      <strong>{{ g.label }}</strong> · {{ _("编号相符") if named else _("仅在同页") }}</label>
+    {% for page, url in g.parts %}<a href="{{ url }}" target="_blank" rel="noopener">{{ _("原图") }} · {{ page }} ↗</a>{% endfor %}
+    {% if g.legend %}<div class="muted" title="{{ g.legend }}">{{ g.legend|truncate(160) }}</div>{% endif %}
+  </div>
+{% endmacro %}
+<div class="med-matrix">
+  <header class="row">
+    <h2 class="grow">{{ _("医学证据矩阵") }}</h2>
+    <a class="ghost-btn" href="/medical-results?ids={{ ids }}">{{ _("医学结果对比") }}</a>
+    <a class="ghost-btn" href="/medical-extract?ids={{ ids }}">{{ _("数据提取") }}</a>
+    <a class="ghost-btn" href="/medical-manuscript?ids={{ ids }}">{{ _("医学写作") }}</a>
+    <a class="ghost-btn" href="/medical-results?ids={{ ids }}#med-overlap">{{ _("SEER 队列对照") }}</a>
+    <a class="ghost-btn" href="/zotero-delivery?ids={{ ids }}">{{ _("Zotero 交付") }}</a>
+    <a class="ghost-btn" href="#matrix-gaps">{{ _("研究缺口") }}</a>
+    <a class="ghost-btn" href="#med-transfer">{{ _("离线研究交接") }}</a>
+  </header>
+  <p class="small muted">{{ _("P 为论文，R 为结果行。同一论文可报告多项结果，不同论文也可能复用病例。") }}
+    {{ _("每行只记录一个队列、比较、结局和模型。未报告的字段留空。亚组内 P 值不能代替正式交互检验。") }}</p>
+
+  <details open class="mx-overview">
+    <summary>{{ _("论文") }} <b>{{ matrix.papers|length }}</b>
+      · {{ _("含已确认结果的论文") }} <b>{{ matrix.confirmed_papers }}</b>
+      · {{ _("已确认结果行") }} <b>{{ matrix.counts.confirmed }}</b></summary>
+    <div class="mx-scroll" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">{{ _("点击计数筛选结果") }}</th>
+          <th scope="col">{{ states.confirmed }}</th>
+          {% for k, label in test_labels.items() %}<th scope="col">{{ label }}</th>{% endfor %}
+          <th scope="col">{{ states.pending }}</th><th scope="col">{{ states.stale }}</th>
+        </tr></thead>
+        <tbody>
+        {% for line in matrix.papers %}
+          {% set p = line.paper %}
+          <tr>
+            <th scope="row">
+              <a href="/?id={{ p.id }}" title="{{ p.title or '' }}">P{{ line.number }} · {{ (p.title or p.doi or p.id|string)|truncate(86) }}</a>
+              <div class="small muted">{{ p.first_author or '' }} {{ p.year or '' }} {{ p.journal or '' }} {{ journal(p) }}</div>
+              {% if line.copies %}<span class="warn-text">{{ _("相同 PDF") }} · {% for n in line.copies %}P{{ n }} {% endfor %}</span>{% endif %}
+              {% if not line.revision %}<span class="warn-text">{{ _("这篇论文现在没有 PDF。") }}</span>{% endif %}
+            </th>
+            {{ count_cell(line, line.counts.confirmed, 'confirmed') }}
+            {% for k in test_labels %}{{ count_cell(line, line.tests[k], 'confirmed', k) }}{% endfor %}
+            {{ count_cell(line, line.counts.pending, 'pending') }}
+            {{ count_cell(line, line.counts.stale, 'stale') }}
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% if matrix.rows %}
+  <form id="mx-filters" class="row">
+    <label>{{ _("核对状态") }}
+      <select name="state">
+        {% for k in ('confirmed','pending','stale') %}<option value="{{ k }}">{{ states[k] }} · {{ matrix.counts[k] }}</option>{% endfor %}
+        <option value="">{{ _("全部") }} · {{ matrix.rows|length }}</option>
+      </select>
+    </label>
+    <label>{{ _("论文") }}
+      <select name="paper">
+        <option value="">{{ _("全部") }}</option>
+        {% for line in matrix.papers %}<option value="{{ line.number }}">P{{ line.number }} · {{ (line.paper.first_author or line.paper.title or '')|truncate(32) }} {{ line.paper.year or '' }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>{{ _("交互证据（已确认）") }}
+      <select name="test">
+        <option value="">{{ _("全部") }}</option>
+        {% for k, label in test_labels.items() %}<option value="{{ k }}">{{ label }} · {{ matrix.tests[k] }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>{{ _("排序") }}
+      <select name="sort">
+        <option value="">{{ _("选择顺序") }}</option><option value="year">{{ _("发表年份降序") }}</option>
+        <option value="start">{{ fields.start_year }}</option><option value="endpoint">{{ fields.endpoint }}</option>
+        <option value="exposure">{{ fields.exposure }}</option>
+      </select>
+    </label>
+    <label class="grow">{{ _("搜索结果与原文") }}<input type="search" name="q" autocomplete="off"></label>
+    <button type="reset" class="secondary">{{ _("重置") }}</button>
+  </form>
+  <div class="row mx-actions">
+    <span role="status">{{ _("显示结果行") }} · <b id="mx-count">{{ matrix.counts.confirmed }}</b> / {{ matrix.rows|length }}</span>
+    <span class="grow muted">{{ _("展开结果行，核对原文和图表。") }}</span>
+    <a href="/medical-results.csv?ids={{ ids }}" download="medical-results.csv">{{ _("全部结果 CSV") }}</a>
+    <a href="/medical-results-pairs.csv?ids={{ ids }}" download="medical-results-pairs.csv">{{ _("队列核对 CSV") }}</a>
+  </div>
+  <div id="mx-tray" class="row" hidden>
+    <span class="grow"></span>
+    <button class="secondary" type="button" data-clear>{{ _("清空") }}</button>
+    <button type="button" data-compare>{{ _("图表对比") }} · <b>0</b> / 6</button>
+  </div>
+  <p id="mx-empty" class="notice"{% if matrix.counts.confirmed %} hidden{% endif %}>
+    {{ _("当前筛选没有结果。可切换核对状态或返回医学结果对比。") }}
+  </p>
+  <div id="mx-rows">
+    <div class="mx-columns mx-heading" aria-hidden="true">
+      <span>{{ _("论文") }} · PDF</span><span>{{ fields.database }}<br>{{ _("诊断年份") }} · n</span>
+      <span>{{ fields.endpoint }}<br>{{ fields.exposure }} / {{ fields.reference }}</span>
+      <span>{{ fields.effect }}<br>{{ fields.ci95 }}</span>
+      <span>{{ fields.modifier }} · {{ fields.subgroup }}<br>{{ _("交互检验") }}</span>
+    </div>
+    {% for entry in matrix.rows %}
+      {% set p, r = entry.paper, entry.row %}
+      <details class="mx-result" id="matrix-result-{{ r.id }}" data-number="{{ entry.number }}" data-state="{{ r.state }}"
+          data-test="{{ entry.test }}" data-year="{{ p.year or '' }}" data-start="{{ r.start_year }}"
+          data-endpoint="{{ r.endpoint }}" data-exposure="{{ r.exposure }}"{% if r.state != 'confirmed' %} hidden{% endif %}>
+        <summary class="mx-columns">
+          <span><b>P{{ entry.number }} · R{{ r.id }}</b> · PDF {{ r.page }}
+            <small>{{ p.first_author or '' }} {{ p.year or '' }}</small>
+            {% if r.state != 'confirmed' %}<small class="warn-text">{{ states[r.state] }}</small>{% endif %}
+            {% if r.exhibit %}<small>{{ r.exhibit }}</small>{% endif %}
+          </span>
+          <span>{{ r.database or '—' }}{% if r.cancer_site %} · {{ r.cancer_site }}{% endif %}
+            <small>{% if r.start_year or r.end_year %}{{ r.start_year or '?' }}–{{ r.end_year or '?' }} · {% endif %}n = {{ r.n or '—' }}</small>
+            {{ r.cohort }}</span>
+          <span><b>{{ r.endpoint }}</b><small>{{ r.exposure or '—' }} / {{ r.reference or '—' }}</small>{{ r.model }}</span>
+          <span><strong>{{ r.effect or '—' }}</strong>
+            <small>95% CI · {{ r.ci95 or '—' }}</small>
+            {% if r.effect_p %}{{ labels.effect_p }} · {{ r.effect_p }}{% endif %}</span>
+          <span>{{ r.modifier or '—' }} · {{ r.subgroup or '—' }}
+            {% if entry.test %}<small class="mx-test">{{ test_labels[entry.test] }}{% if entry.test == 'formal' %} · {{ r.interaction_p }}{% endif %}</small>{% endif %}
+            {% if r.subgroup_p %}<small>{{ fields.subgroup_p }} · {{ r.subgroup_p }}</small>{% endif %}
+          </span>
+        </summary>
+        <div class="mx-detail">
+          <div class="row">
+            <a href="/?id={{ p.id }}" class="grow">{{ p.title or p.doi or p.id }}</a>
+            <a href="/medical-results?ids={{ ids }}#med-result-{{ r.id }}">{{ _("编辑并核对") }}</a>
+          </div>
+          <div class="muted small">{{ p.journal or '' }} {{ p.year or '' }} {{ journal(p, "detail") }}
+            {% if p.pmid %} · PMID {{ p.pmid }}{% endif %}{% if p.doi %} · DOI {{ p.doi }}{% endif %}
+          </div>
+          <div class="mx-trace">
+            <div>
+              <strong>{{ _("PDF 原文") }}</strong> · {{ source(r, r.page) }}
+              <blockquote>{{ r.quote }}</blockquote>
+              {% if r.methods_quote %}
+                <strong>{{ _("方法") }}</strong> · {{ source(r, r.methods_page) }}
+                <blockquote>{{ r.methods_quote }}</blockquote>
+              {% endif %}
+              <div class="small muted">{{ states[r.state] }} · {{ r.updated_at }} · v{{ r.version }}
+                · PDF <code title="{{ r.revision }}">{{ r.revision[:12] }}</code>
+                {% if r.assisted_by %} · {{ _("模型辅助") }} · {{ r.assisted_by }}{% endif %}
+              </div>
+            </div>
+            {% if r.state != 'stale' %}
+            <div>
+              <a href="/gallery?paper={{ p.id }}" target="_blank" rel="noopener">{{ _("图表库") }} · P{{ entry.number }} ↗</a>
+              {% if entry.named or entry.nearby %}
+                <p class="muted small">{{ _("编号或页码相符仅供定位，请核对图注、组别和模型。勾选 2 至 6 张图表可并排查看。") }}</p>
+              {% endif %}
+              {% if entry.named %}{{ exhibit(entry.named, entry.number, true) }}
+              {% elif r.exhibit %}<p class="warn-text">{{ _("当前索引未唯一匹配此编号。") }} {{ r.exhibit }}</p>
+              {% elif not entry.nearby %}<p class="muted">{{ _("当前索引没有同页图表。") }}</p>{% endif %}
+              {% for g in entry.nearby %}{{ exhibit(g, entry.number, false) }}{% endfor %}
+            </div>
+            {% endif %}
+          </div>
+          <dl>
+            {% for key, label in labels.items() if r[key] %}
+            <div><dt>{{ label }}</dt><dd>{{ r[key] }}</dd></div>
+            {% endfor %}
+          </dl>
+        </div>
+      </details>
+    {% endfor %}
+  </div>
+  {% else %}
+    <p class="notice">{{ _("尚未保存结果。可手动录入，或从这篇论文的 PDF 提取候选结果后逐条核对。") }}
+      <a href="/medical-results?ids={{ ids }}">{{ _("医学结果对比") }}</a>
+    </p>
+  {% endif %}
+</div>
+{% include '_medical_gaps.html' %}
+{% include '_medical_transfer.html' %}
+{% endif %}
+{% endblock %}
+{% block scripts %}{% if not request.state.remote %}<script src="/static/medical-matrix.js?v={{ static_v }}"></script>{% endif %}{% endblock %}

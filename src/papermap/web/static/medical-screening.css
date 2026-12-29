@@ -13,3 +13,20 @@
 .med-state[data-state=reviewed], .med-confirmed { color:var(--ok); }
 .med-state[data-state=failed], .med-flag { color:var(--warn); }
 .medical-screen details summary { cursor:pointer; color:var(--accent); }
+.med-filters { background:var(--card); border:1px solid var(--line); border-radius:12px; margin:14px 0; padding:12px 16px; }
+.med-filters .med-tools { margin-bottom:0; }
+#med-limit { width:6em; }
+#med-list { max-height:14rem; overflow:auto; padding-inline-start:2.4em; }
+#med-list li { padding:4px 0; overflow-wrap:anywhere; }
+#med-estimate { line-height:1.65; overflow-wrap:anywhere; }
+#med-stop[hidden], #med-apply[hidden] { display:none; }
+.med-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px 14px; }
+.med-grid label { display:grid; grid-template-rows:auto 1fr; gap:4px; font-size:13px; }
+.med-grid :is(input,select) { width:100%; min-width:0; box-sizing:border-box; }
+.med-cues { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 15px; margin-top:10px; }
+.med-cues .muted { margin-right:4px; }
+.med-cues b { font-weight:550; }
+.med-abstract p { line-height:1.65; white-space:pre-wrap; }
+.med-abstract mark { background:color-mix(in srgb, var(--accent) 16%, transparent); color:inherit; }
+@media(max-width:800px) { .med-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:450px) { .med-grid { grid-template-columns:minmax(0,1fr); } }

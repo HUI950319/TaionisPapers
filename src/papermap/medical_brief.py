@@ -1,4 +1,4 @@
-"""Local weekly cohorts and opt-in monitoring of Crossref post-publication notices."""
+"""Calendar medical cohorts and opt-in monitoring of Crossref post-publication notices."""
 from __future__ import annotations
 
 import html
@@ -8,13 +8,14 @@ import threading
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from weakref import WeakKeyDictionary
 
 import httpx
 
-from . import __version__, digest, doi, gaps, i18n, medical_screening, projects, screening, tracking
+from . import __version__, digest, doi, gaps, i18n, medical_identity, medical_screening, projects, screening, tracking
 from .i18n import L
+from . import medical_periods as periods
 from .metadata import CROSSREF
 
 TOPICS = {"seer": "SEER", "thyroid": L("甲状腺"), "parathyroid": L("甲状旁腺")}
@@ -43,30 +44,36 @@ COVERAGE = {"total": L("可检查 DOI"), "fresh": L("有效缓存"), "unchecked"
 NOTE = L("按本地日期统计首次发现的候选。各主题和合计分别按候选编号去重。评分、人工复核和来源状态按当前记录重算。")
 LIMIT = 30
 TTL = timedelta(days=7)
+_PMID = r"[1-9][0-9]{0,15}"
+# Only the DOI link immediately before the final PMID in a generated candidate entry.
+_ARCHIVE_PAIR = re.compile(
+    rf" · \[(?:\\.|[^\\\]\r\n])*\]\(https://doi\.org/([^\s()]+)\)(?= · PMID ({_PMID})\r?$)", re.M)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS medical_crossref (
     doi TEXT PRIMARY KEY, attempted_at TEXT NOT NULL, checked_at TEXT NOT NULL DEFAULT '',
     failure TEXT NOT NULL DEFAULT '', notices TEXT NOT NULL DEFAULT '[]'
 );
+CREATE TABLE IF NOT EXISTS medical_brief_topics (
+    lens_id INTEGER PRIMARY KEY REFERENCES track_lenses(id) ON DELETE CASCADE,
+    topics TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS medical_brief_archives (
+    id INTEGER PRIMARY KEY, period TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL,
+    revision INTEGER NOT NULL, created_at TEXT NOT NULL, content TEXT NOT NULL,
+    UNIQUE(period, start, end, revision)
+);
 """
 
 
 def _window(period, today):
-    if period == "rolling":
-        start, end = today - timedelta(days=6), today
-    else:
-        first, after = digest.period_range("week", period)
-        start, end = first.date(), min(today, after.date() - timedelta(days=1))
-        if start > today:
-            raise ValueError("Invalid week")
-    # The registry stores UTC timestamps. Use each local midnight separately across DST.
-    def utc(day):
-        return datetime.combine(day, datetime.min.time()).astimezone(timezone.utc).isoformat(timespec="seconds")
-    return start, end, (utc(start), utc(end + timedelta(days=1)))
+    _, start, stop = periods.calendar(period, today)
+    end = min(stop, today)
+    return start, end, periods.bounds(start, end)
 
 
 def _topics(registry, lens):
-    fields = [lens["name"], lens["keywords"], lens["description"]]
+    # Instructions in the description can mention another disease only to exclude it.
+    fields = [lens["name"], lens["keywords"]]
     if lens["kind"] == "project":
         project = projects.get(registry, lens["project_id"])
         if project:
@@ -80,17 +87,46 @@ def _topics(registry, lens):
         yield "parathyroid"
 
 
+def bind_topics(registry, lid, topics):
+    """An absent row means automatic, an empty array explicitly omits the lens."""
+    screening.ensure_schema(registry)
+    registry.ensure_schema(SCHEMA)
+    if type(lid) is not int or not screening.get(registry, lid):
+        raise ValueError("lens")
+    if topics is None:
+        registry.execute("DELETE FROM medical_brief_topics WHERE lens_id=?", (lid,))
+        return
+    if (not isinstance(topics, list) or any(not isinstance(t, str) or t not in TOPICS for t in topics)
+            or len(set(topics)) != len(topics)):
+        raise ValueError("topics")
+    registry.execute("INSERT OR REPLACE INTO medical_brief_topics VALUES(?,?)", (lid, json.dumps(topics)))
+
+
 def _screening(config, registry, bounds, total):
     groups = {key: defaultdict(set) for key in (*TOPICS, "union")}
     views = {key: [] for key in groups}
     judgments, ranked = defaultdict(set), {}
+    bindings, backlog = [], []
+    overrides = {r["lens_id"]: json.loads(r["topics"]) for r in registry.query("SELECT * FROM medical_brief_topics")}
     for lens in screening.lenses(registry, config, with_pending=False):
-        keys = [] if lens["broken"] else list(_topics(registry, lens))
+        if lens["broken"]:
+            continue
+        lid = lens["id"]
+        keys = overrides[lid] if lid in overrides else list(_topics(registry, lens))
+        bindings.append(dict(id=lid, name=lens["name"], topics=keys, auto=lid not in overrides))
         if not keys:
             continue
         for key in (*keys, "union"):
             views[key].append({"id": lens["id"], "name": lens["name"]})
         lid, sig = lens["id"], lens["sig"]
+        missing = registry.one(f"""SELECT count(*) AS n, count(nullif(trim(c.abstract),'')) AS ready
+            FROM track_candidates c JOIN track_lens_scores s ON c.id=s.candidate_id
+            LEFT JOIN track_medical_evidence e ON c.id=e.candidate_id AND e.lens_id=s.lens_id AND e.sig=s.sig
+            WHERE s.lens_id=? AND s.sig=? AND s.score>=? AND c.status IN ('new','later')
+                AND NOT EXISTS (SELECT 1 FROM track_medical_reviews h WHERE h.lens_id=s.lens_id AND h.candidate_id=c.id)
+                AND {medical_screening.FILLABLE}""", (lid, sig, screening.SHORTLIST_MIN))
+        if missing["n"]:
+            backlog.append(dict(id=lid, name=lens["name"], missing=missing["n"], ready=missing["ready"]))
         rows = registry.query("""SELECT c.id,c.status,s.score,e.failure,e.needs_review,h.design,h.seer_use
             FROM track_candidates c
             LEFT JOIN track_lens_scores s ON c.id=s.candidate_id AND s.lens_id=? AND s.sig=?
@@ -128,13 +164,53 @@ def _screening(config, registry, bounds, total):
     seer = {k: sum(values == {k} for values in judgments.values()) for k in medical_screening.SOURCES}
     seer["conflict"] = sum(len(values) > 1 for values in judgments.values())
     ids = sorted(ranked, key=lambda cid: (ranked[cid]["score"], cid), reverse=True)[:12]
+    rows = registry.query("""SELECT c.id,c.title,c.doi,c.pmid,c.status FROM json_each(?) j
+                             JOIN track_candidates c ON c.id=j.value ORDER BY j.key""", (json.dumps(ids),))
+    unsafe = medical_identity.unsafe_ids(registry, ids)
     papers = []
-    for r in registry.query("""SELECT c.id,c.title,c.doi,c.pmid,c.status FROM json_each(?) j
-                             JOIN track_candidates c ON c.id=j.value ORDER BY j.key""", (json.dumps(ids),)):
+    for r in rows:
         hit = ranked[r["id"]]
-        papers.append(dict(r, url=doi_url(clean_doi(r["doi"])), score=hit["score"],
+        warning = r["id"] in unsafe
+        pmid = r["pmid"] or ""
+        pubmed = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if warning and re.fullmatch(_PMID, pmid) else ""
+        papers.append(dict(r, url="" if warning else doi_url(clean_doi(r["doi"])), pubmed=pubmed,
+                           warning=warning, score=hit["score"],
                            topics=[label for k, label in TOPICS.items() if k in hit["topics"]]))
-    return dict(topics=topics, high=len(ranked), seer=seer, papers=papers)
+    return dict(topics=topics, high=len(ranked), seer=seer, papers=papers, bindings=bindings,
+                backlog=backlog, threshold=screening.SHORTLIST_MIN)
+
+
+def _coverage(registry):
+    """Report current shortfalls separately from the selected week's saved hits."""
+    issues = []
+    for watch in tracking.watches(registry):
+        if not watch["enabled"]:
+            continue
+        window = watch["pubmed_window"]
+        if window and window["finished"]:
+            window = None
+        failed, never = [], []
+        for source in watch["sources"]:
+            if source.get("last_error"):
+                failed.append(source["source_label"])
+            elif source.get("never") and not (source["source"] == "pubmed" and window):
+                never.append(source["source_label"])
+        if failed or never or window:
+            issues.append(dict(label=watch["label"], failed=failed, never=never, window=window))
+    retries = []
+    if registry.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='med_searches'"):
+        # An empty successful response is still a successful request. Different pages are independent.
+        retries = [dict(row) for row in registry.query("""
+            WITH runs AS (
+                SELECT protocol_id,id,total,
+                    max(CASE WHEN total IS NOT NULL THEN id END) OVER
+                        (PARTITION BY protocol_id,source,query,previous,start_at) AS success
+                FROM med_searches)
+            SELECT p.id,p.title,count(iif(r.success>r.id,1,NULL)) AS recovered,
+                count(*)-count(iif(r.success>r.id,1,NULL)) AS unresolved
+            FROM runs r JOIN med_protocols p ON p.id=r.protocol_id WHERE r.total IS NULL
+            GROUP BY p.id ORDER BY p.id DESC""")]
+    return dict(issues=issues, retries=retries)
 
 
 def build(config, registry, period="rolling", *, today=None):
@@ -195,12 +271,123 @@ def build(config, registry, period="rolling", *, today=None):
         notice["in_period"] = start.isoformat() <= notice["date"] <= end.isoformat()
     crossref["alerts"].sort(key=lambda n: not n["in_period"])
     crossref["in_period"] = sum(n["in_period"] for n in crossref["alerts"])
-    prior = digest.week_key(today-timedelta(days=7)) if period == "rolling" else digest.week_key(start-timedelta(days=1))
-    return dict(period=period, start=start.isoformat(), end=end.isoformat(), previous=prior,
-                current=digest.week_key(today), following=digest.week_key(end+timedelta(days=1)) if end < today else "",
+    meta = periods.describe(period, today)
+    before = meta.pop("comparison_bounds")
+    prior_n = registry.one("SELECT count(*) FROM track_candidates WHERE created_at>=? AND created_at<?", before)[0]
+    prior = _screening(config, registry, before, prior_n)
+    meta["comparison"].update(total=prior_n, high=prior["high"],
+                              topics={topic["key"]: topic["high"] for topic in prior["topics"]})
+    return dict(period=period, start=start.isoformat(), end=end.isoformat(), **meta,
+                pairs=periods.evidence_pairs(registry, config.knowledge_dir, bounds), pair_note=periods.NOTE,
+                opportunities=periods.opportunities(registry, bounds),
                 total=total, sources=sources, changes=changes, pending=pending, evidence=evidence, crossref=crossref,
-                plans=plans, results=results,
+                plans=plans, results=results, **_coverage(registry),
                 **_screening(config, registry, bounds, total))
+
+
+def _archive_checks(registry, rows):
+    pmids = {pair[2] for row in rows for pair in _ARCHIVE_PAIR.finditer(row["content"])}
+    checks = defaultdict(list)
+    for row in medical_identity.identity_rows(registry, pmids):
+        checks[row["pmid"]].append(row)
+    return checks
+
+
+def _corrected_content(content, checks):
+    """Only rewrite known bad pairs. A mixed or ambiguous edition must wait for review."""
+    if not checks:
+        return [], None
+    affected = set()
+    blocked = False
+
+    def replace(pair):
+        nonlocal blocked
+        archived, pmid = clean_doi(unquote(pair[1])), pair[2]
+        rows = checks.get(pmid, ())
+        if not archived or not any(r["status"] not in ("unchecked", "no_pmid")
+                                   and clean_doi(r["primary_doi"]) not in ("", archived) for r in rows):
+            return pair[0]
+        affected.add(pmid)
+        value = clean_doi(rows[0]["primary_doi"])
+        if len(rows) != 1 or rows[0]["status"] != "matched" or clean_doi(rows[0]["doi"]) != value:
+            blocked = True
+            return pair[0]
+        return f" · [{plain(value)}]({doi_url(value)})"
+
+    revised = _ARCHIVE_PAIR.sub(replace, content)
+    return sorted(affected), revised if affected and not blocked else None
+
+
+def _archive_key(row):
+    return row["period"], row["start"], row["end"]
+
+
+def archives(registry):
+    registry.ensure_schema(SCHEMA)
+    rows = registry.query("SELECT * FROM medical_brief_archives ORDER BY id DESC")
+    checks = _archive_checks(registry, rows)
+    editions = {(*_archive_key(r), r["content"]): dict(id=r["id"], revision=r["revision"]) for r in rows}
+    history = []
+    for row in rows:
+        item = dict(row)
+        affected, revised = _corrected_content(item.pop("content"), checks)
+        history.append(dict(item, affected=affected, ready=bool(revised),
+                            corrected=editions.get((*_archive_key(row), revised))))
+    return history
+
+
+def _save_archive(conn, key, content, automatic=False):
+    existing = conn.execute("""SELECT id, revision FROM medical_brief_archives
+        WHERE period=? AND start=? AND end=? AND content=? LIMIT 1""", (*key, content)).fetchone()
+    if existing:
+        return None if automatic else dict(existing)
+    last = conn.execute("""SELECT max(revision) FROM medical_brief_archives
+        WHERE period=? AND start=? AND end=?""", key).fetchone()[0]
+    if automatic and last:
+        return None
+    revision = (last or 0) + 1
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    row = conn.execute("""INSERT INTO medical_brief_archives(period,start,end,revision,created_at,content)
+                          VALUES(?,?,?,?,?,?)""", (*key, revision, stamp, content))
+    return dict(id=row.lastrowid, revision=revision)
+
+
+def archive(config, registry, data, *, automatic=False):
+    """Keep the exact local export. Repeat clicks on an unchanged edition are idempotent."""
+    content = markdown(config, data)
+    with registry.transaction() as conn:
+        return _save_archive(conn, _archive_key(data), content, automatic)
+
+
+def correct_archive(registry, version):
+    """Recheck the local verdict and append a copy for the original period in one transaction."""
+    registry.ensure_schema(SCHEMA)
+    with registry.transaction() as conn:
+        row = conn.execute("SELECT * FROM medical_brief_archives WHERE id=?", (version,)).fetchone()
+        if not row:
+            raise KeyError(version)
+        _, revised = _corrected_content(row["content"], _archive_checks(registry, [row]))
+        if not revised:
+            raise ValueError("unresolved")
+        return _save_archive(conn, _archive_key(row), revised)
+
+
+def maybe_archive(pipeline, *, today=None):
+    """On the first local tick after Sunday, freeze the last complete medical week."""
+    today = today or date.today()
+    config, registry = pipeline.config, pipeline.registry
+    if not digest.settings(config)["weekly"]:
+        return
+    period = digest.week_key(today - timedelta(days=7))
+    _, end, _ = _window(period, today)
+    registry.ensure_schema(SCHEMA)
+    if registry.one("SELECT 1 FROM medical_brief_archives WHERE period=? AND end=?", (period, end.isoformat())):
+        return
+    screening.ensure_schema(registry)
+    if registry.one("SELECT 1 FROM track_lenses LIMIT 1"):
+        data = build(config, registry, period, today=today)
+        if data["topics"][-1]["lenses"]:
+            return archive(config, registry, data, automatic=True)
 
 
 def clean_doi(raw):
@@ -405,6 +592,11 @@ def maybe_check(pipeline):
     return True
 
 
+def plain(value):
+    text = html.escape(" ".join((value or "").split()), quote=False)
+    return re.sub(r"([\\[\]()*_!#|~])", r"\\\1", text)
+
+
 def markdown(config, data):
     """Render the same cohort as the page, without embedding publisher HTML or arbitrary links."""
     language = i18n.config_language(config)
@@ -412,19 +604,20 @@ def markdown(config, data):
     def tr(value):
         return i18n.translate(language, value)
 
-    def plain(value):
-        text = html.escape(" ".join((value or "").split()), quote=False)
-        return re.sub(r"([\\[\]()*_!#|~])", r"\\\1", text)
-
     def table(values):
         return "| " + " | ".join(map(str, values)) + " |"
 
-    lines = [f"# {tr('医学周报')} · {data['start']} – {data['end']}", "", tr(NOTE), "",
+    lines = [f"# {tr(data['heading'])} · {data['start']} – {data['end']}", "", tr(NOTE), "",
              f"{tr('全部候选')} · {data['total']}", "",
              table([tr("医学主题"), *map(tr, METRICS.values())]), table(["---"] * (1 + len(METRICS)))]
     for topic in data["topics"]:
         name = tr(topic["label"]) if topic["lenses"] else f"{tr(topic['label'])} ({tr('未配置视角')})"
         lines.append(table([name, *(topic[k] if topic["lenses"] else "—" for k in METRICS)]))
+    if data["bindings"]:
+        lines += ["", "## " + tr("主题绑定"), ""]
+        for lens in data["bindings"]:
+            labels = ", ".join(tr(TOPICS[key]) for key in lens["topics"]) or tr("不计入周报")
+            lines.append(f"- {lens['id']} · {plain(lens['name'])} → {labels}")
     if data["topics"][0]["lenses"]:
         labels = {**medical_screening.SOURCES, "conflict": L("视角间结论不一致")}
         lines += ["", tr("SEER 人工复核") + " · " + " · ".join(f"{tr(v)} {data['seer'][k]}" for k, v in labels.items())]
@@ -436,7 +629,10 @@ def markdown(config, data):
             if p["url"]:
                 fields.append(f"[{plain(p['doi'])}]({p['url']})")
             if p["pmid"]:
-                fields.append("PMID " + plain(p["pmid"]))
+                label = "PMID " + plain(p["pmid"])
+                fields.append(f"[{label}]({p['pubmed']})" if p["pubmed"] else label)
+            if p["warning"]:
+                fields.append(tr("DOI 待核对"))
             lines.append("- " + " · ".join(fields))
     lines += ["", "## " + tr("来源覆盖"), "", tr("同一候选可被多个来源命中。检查失败或记录缺失时，命中数只反映已保存的记录。"), ""]
     if not data["sources"]:
@@ -445,6 +641,26 @@ def markdown(config, data):
         failed = f"{s['errs']}/{s['watches']}" if s["watches"] else "—"
         lines.append(f"- {s['label']} · {tr('本期命中候选')} {s['hits']} · {tr('当前失败')} {failed} · "
                      f"{tr('最近成功日期')} {plain(s['newest']) or '—'}")
+    if data["issues"]:
+        lines += ["", "### " + tr("当前需关注的订阅"), ""]
+        for issue in data["issues"]:
+            fields = [plain(issue["label"])]
+            for key, label in (("failed", "当前失败"), ("never", "尚未首查")):
+                if issue[key]:
+                    fields.append(tr(label) + " " + ", ".join(map(plain, issue[key])))
+            w = issue["window"]
+            if w:
+                fields.append(f"{tr('未完成的 PubMed 窗口')} {w['fetched']}/{w['total'] if w['total'] is not None else '—'}")
+            lines.append("- " + " · ".join(fields))
+    if data["retries"]:
+        lines += ["", "### " + tr("调研检索失败记录（累计）"), ""]
+        for p in data["retries"]:
+            lines.append(f"- {plain(p['title'])} · {tr('重试成功')} {p['recovered']} · {tr('尚未恢复')} {p['unresolved']}")
+    if data["backlog"]:
+        lines += ["", "### " + tr("全库高分候选待补依据") + f" (≥ {data['threshold']:g})", ""]
+        for lens in data["backlog"]:
+            lines.append(f"- {plain(lens['name'])} · {tr('可补依据')} {lens['ready']}/{lens['missing']}")
+    lines += periods.markdown(data, tr, plain)
     lines += ["", "## " + tr("全库证据变动"), ""]
     lines.extend(f"- {tr(label)} · {data['changes'][k]}" for k, (label, _) in CHANGES.items())
     if data["evidence"]:

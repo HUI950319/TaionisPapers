@@ -124,6 +124,13 @@ def test_safe_next_only_allows_paths_on_this_server():
     assert remote_web.denied("/paper/3/reveal") and remote_web.denied("/api/llm/test") and remote_web.denied("/mcp")
     # endpoints that take a folder on this computer
     assert remote_web.denied("/api/skills/install") and remote_web.denied("/api/knowledge/move")
+    assert all(remote_web.denied(path) for path in (
+        "/api/tracking/control", "/tracking/medical?lens=1", "/api/tracking/medical/start",
+        "/tracking/identity?candidate=2", "/api/tracking/identity/verify",
+        "/api/tracking/identity/apply", "/api/tracking/identity/rollback",
+        "/medical-brief/archive/2.md", "/api/medical-brief/topics",
+        "/medical-research/3.xlsx", "/api/medical-research/3/suggest",
+    ))
     assert not remote_web.denied("/skills") and not remote_web.denied("/api/skills")
     assert not remote_web.denied("/map") and not remote_web.denied("/paper/3/panel") and not remote_web.denied("/api/qa")
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 
+from . import medical_screening_cues as rules
 from .i18n import L
 from .registry import now_iso
 
@@ -22,9 +23,21 @@ CREATE TABLE IF NOT EXISTS track_medical_reviews (
     PRIMARY KEY (lens_id, candidate_id)
 );
 CREATE INDEX IF NOT EXISTS track_medical_reviews_candidate ON track_medical_reviews(candidate_id);
+CREATE TRIGGER IF NOT EXISTS track_medical_source_changed
+AFTER UPDATE OF title,abstract ON track_candidates
+WHEN NEW.title IS NOT OLD.title OR NEW.abstract IS NOT OLD.abstract
+BEGIN
+    UPDATE track_medical_evidence SET needs_review=1,data=json_set(data,'$.stale',1)
+    WHERE candidate_id=NEW.id AND data!='{}';
+END;
 """
 
 PAGE_SIZE = 20
+FILL_LIMIT = 300
+# Old title-only assessments predate the trigger. Revisit them when an abstract arrives.
+MISSING = """(coalesce(e.data,'{}')='{}' OR coalesce(json_extract(e.data,'$.stale'),0)=1
+    OR (trim(c.abstract)<>'' AND EXISTS (SELECT 1 FROM json_each(e.data,'$.flags') WHERE value='abstract')))"""
+FILLABLE = "s.score BETWEEN 0 AND 10 AND trim(s.reason)<>'' AND " + MISSING
 SOURCES = {"used": L("实际使用 SEER"), "background": L("仅作背景"), "unknown": L("证据不足")}
 DESIGNS = {
     "cohort": L("队列研究"), "case_control": L("病例对照研究"), "cross_sectional": L("横断面研究"),
@@ -56,6 +69,7 @@ _DESIGN_CUES = {
     "meta_analysis": r"\bmeta[- ]analysis\b|荟萃分析", "prediction": r"\bprediction model\b|预测模型",
     "experimental": r"\b(?:in vitro|in vivo|mouse model)\b|动物实验",
 }
+PATTERNS, OPTIONS = rules.options(_SEER, DESIGNS, _DESIGN_CUES)
 
 
 def mode(registry, lens):
@@ -86,8 +100,8 @@ def prompt(scope):
         extra += (
             ' Also return "seer_use" ("used" only for actual analysis of SEER or linked SEER data in this '
             'study, "background" for a citation or contextual statistics only, "unknown" otherwise) and '
-            '"seer_quote" (a short verbatim phrase naming the source and its role). Score topical relevance '
-            "independently of SEER use. A high score is never proof of data use."
+            '"seer_quote" (a short verbatim phrase naming the source and its role). Topical relevance '
+            "is independent of SEER use. A high score is never proof of data use."
         )
     return extra
 
@@ -106,7 +120,7 @@ def source_rule(title, abstract):
 
 
 def assess(candidate, rank, scope):
-    title, abstract = candidate["title"], (candidate["abstract"] or "")[:900]
+    title, abstract = candidate["title"], candidate["abstract"] or ""
     texts = [" ".join(s.split()) for s in (title, abstract)]
 
     def quote(key):
@@ -157,10 +171,26 @@ def record(db, lens_id, sig, candidate, rank, scope, now):
                (lens_id, candidate["id"], sig, json.dumps(data, ensure_ascii=False), bool(data["flags"]), now))
 
 
-def failed(registry, lens_id, sig, chunk, exc):
+def request_ids(registry, lens_id, sig, ids, *, only_missing):
+    """Recheck eligibility before spending quota and again before writing any evidence."""
+    condition = FILLABLE if only_missing else "s.candidate_id IS NULL"
+    return [r["id"] for r in registry.query(f"""
+        SELECT c.id FROM track_candidates c
+        LEFT JOIN track_lens_scores s ON s.candidate_id=c.id AND s.lens_id=:lens AND s.sig=:sig
+        LEFT JOIN track_medical_evidence e ON e.candidate_id=c.id AND e.lens_id=:lens AND e.sig=:sig
+        WHERE c.status IN ('new','later') AND c.id IN (SELECT value FROM json_each(:ids))
+          AND NOT EXISTS (SELECT 1 FROM track_medical_reviews h WHERE h.lens_id=:lens AND h.candidate_id=c.id)
+          AND {condition} ORDER BY s.score DESC, c.created_at DESC, c.id DESC""",
+        {"lens": lens_id, "sig": sig, "ids": json.dumps(ids)})]
+
+
+def failed(registry, lens_id, sig, chunk, exc, *, only_missing=False, protect_existing=False):
     from .llm import BudgetExceeded
     failure = "budget" if isinstance(exc, BudgetExceeded) else "model"
-    with registry._lock, registry.conn:
+    with registry.transaction():
+        if protect_existing:
+            pending = request_ids(registry, lens_id, sig, [c["id"] for c in chunk], only_missing=only_missing)
+            chunk = [c for c in chunk if c["id"] in pending]
         for c in chunk:
             registry.conn.execute("""INSERT INTO track_medical_evidence(lens_id,candidate_id,sig,failure,assessed_at)
                 SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM track_lenses WHERE id=?)
@@ -189,22 +219,57 @@ def review(registry, lens, body):
         raise ValueError("候选已变化，请刷新页面。")
 
 
-def queue(registry, lens, tab, offset):
+def queue(registry, lens, tab, offset, *, filters=None, minimum=0, journal_ids=None, journal_order=False,
+          fill_limit=None):
     """Page active candidates by review state, independently of the score's magnitude."""
     seer = mode(registry, lens) == "seer"
+    filters = dict(filters or {})
+    credibility = filters.pop("credibility", "")
     params = {"lens": lens["id"], "sig": lens["sig"], "seer": seer}
-    state = """CASE
+    state = f"""CASE
         WHEN h.candidate_id IS NOT NULL AND (NOT :seer OR h.seer_use!='') THEN 'reviewed'
         WHEN e.failure!='' THEN 'failed'
         WHEN s.candidate_id IS NULL THEN 'unscored'
-        WHEN e.needs_review=0 THEN 'clear'
+        WHEN e.needs_review=0 AND NOT {MISSING} THEN 'clear'
         ELSE 'review' END"""
-    joins = """
-        FROM track_candidates c
+    journal_join = ""
+    if journal_ids is not None:
+        journal_join = "JOIN json_each(:journals) j ON j.value=c.id"
+        params["journals"] = journal_ids
+    joins = f"""
+        FROM track_candidates c {journal_join}
         LEFT JOIN track_lens_scores s ON s.candidate_id=c.id AND s.lens_id=:lens AND s.sig=:sig
         LEFT JOIN track_medical_evidence e ON e.candidate_id=c.id AND e.lens_id=:lens AND e.sig=:sig
         LEFT JOIN track_medical_reviews h ON h.candidate_id=c.id AND h.lens_id=:lens
         WHERE c.status IN ('new','later')"""
+    if minimum:
+        joins += " AND s.score>=:minimum"
+        params["minimum"] = minimum
+    if credibility:
+        conditions = {
+            "manual": f"{state}='reviewed'", "quoted": f"{state}='clear'",
+            "uncertain": f"{state} IN ('review','failed') AND NOT {MISSING}",
+            "missing": "h.candidate_id IS NULL AND " + FILLABLE,
+            "abstract": "trim(c.abstract)=''",
+        }
+        joins += " AND " + conditions[credibility]
+    if filters:
+        # Filter the entire eligible set, retaining only IDs rather than materializing every abstract.
+        def matching(row):
+            hits = rules.cues(row["title"], row["abstract"], PATTERNS, filters)
+            return row["id"] if all(v in hits[k] for k, v in filters.items()) else None
+
+        matched = registry.query_mapped(f"SELECT c.id,c.title,c.abstract {joins}", params, matching)
+        joins += " AND c.id IN (SELECT value FROM json_each(:matched))"
+        params["matched"] = json.dumps([cid for cid in matched if cid is not None])
+    if fill_limit is not None:
+        # Select from the same filtered population as the page, before pagination or journal sorting.
+        joins += f" AND (:tab='all' OR {state}=:tab) AND h.candidate_id IS NULL AND {FILLABLE}"
+        params.update(tab=tab, limit=fill_limit)
+        totals = registry.one(f"SELECT count(*) n, count(nullif(trim(c.abstract),'')) eligible {joins}", params)
+        selected = registry.query(f"""SELECT c.id,c.title,c.abstract,c.journal,c.year,s.score {joins}
+            AND trim(c.abstract)<>'' ORDER BY s.score DESC,c.created_at DESC,c.id DESC LIMIT :limit""", params)
+        return totals["eligible"], totals["n"] - totals["eligible"], [dict(r) for r in selected]
     counts = dict.fromkeys(TABS, 0)
     for r in registry.query(f"SELECT {state} AS bucket,count(*) AS n {joins} GROUP BY bucket", params):
         counts[r["bucket"]] = r["n"]
@@ -212,22 +277,27 @@ def queue(registry, lens, tab, offset):
     if tab not in TABS:
         tab = next((k for k in ("review", "failed", "unscored") if counts[k]), "all")
     offset = max(0, min(offset, (counts[tab] - 1) // PAGE_SIZE * PAGE_SIZE))
+    order = "j.key," if journal_order and journal_join else ""
     rows = registry.query(f"""SELECT c.id,c.title,c.abstract,c.journal,c.journal_issns,c.is_preprint,
             c.year,c.pmid,c.status,s.score,s.reason,
-            e.data,e.failure,h.seer_use,h.design,h.note,h.reviewed_at,{state} AS state
+            CASE WHEN NOT {MISSING} THEN e.data END AS data,e.failure,h.seer_use,h.design,h.note,h.reviewed_at,
+            {state} AS state, (h.candidate_id IS NULL AND {FILLABLE}) AS missing
             {joins} AND (:tab='all' OR {state}=:tab)
-            ORDER BY c.created_at DESC,c.id DESC LIMIT :limit OFFSET :offset""",
+            ORDER BY {order} s.score DESC,c.created_at DESC,c.id DESC LIMIT :limit OFFSET :offset""",
         dict(params, tab=tab, limit=PAGE_SIZE, offset=offset))
     items = []
     for row in rows:
         c = dict(row)
         ai = json.loads(c.pop("data") or "{}")
         c["ai"] = ai
+        c["cues"] = rules.cues(c["title"], c["abstract"], PATTERNS)
+        c["marked"] = rules.marked_abstract(c["abstract"], c["cues"])
+        c["missing"] = bool(c["missing"])
         c["flags"] = ai.get("flags", ["missing"] if c["state"] == "review" else [])
         c["design"] = c["design"] or ai.get("design", "unknown")
         c["manual_source"] = c["seer_use"]
         c["seer_use"] = (c["seer_use"] or ai.get("seer_use", "unknown")) if seer else ""
         if seer:
-            c["rule"], c["rule_quote"] = source_rule(c["title"], c["abstract"][:900])
+            c["rule"], c["rule_quote"] = source_rule(c["title"], c["abstract"])
         items.append(c)
     return dict(items=items, tab=tab, counts=counts, offset=offset, page_size=PAGE_SIZE, seer=seer)

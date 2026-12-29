@@ -19,27 +19,76 @@
         </select>
       </label>
       <button type="submit" class="secondary">{{ _("切换视角") }}</button>
-      <span class="muted small">{{ _("核对 SEER 使用情况和研究设计") if seer else _("核对研究设计") }}</span>
+      <a class="ghost-btn" href="?lens={{ lens.id }}&amp;tab=all&amp;min={{ high }}&amp;credibility=missing">{{ _("缺少依据的高分候选") }} ≥ {{ high }}</a>
+      <span class="muted small">{{ _("默认按主题分从高到低排列") }}</span>
     </form>
-    <p class="muted small">{{ _("仅列出新的和稍后看的候选。AI 依据来自标题和摘要前 900 个字符。人工结论优先，不改变收录状态。") }}</p>
+    <p class="muted small">{{ _("仅列出新的和稍后看的候选。规则在标题和完整摘要中查找原词，数据库提及不代表实际使用。人工结论优先。") }}</p>
+    <form action="/tracking/medical" method="get" class="med-filters">
+      <input type="hidden" name="lens" value="{{ lens.id }}">
+      <input type="hidden" name="tab" value="{{ tab }}">
+      <div class="med-grid">
+        {% for key,values in options.items() %}
+          <label>{{ dimensions[key] if key in dimensions else _("依据可信度") }}
+            <select name="{{ key }}">
+              <option value="">{{ _("不限") }}</option>
+              {% for value,label in values.items() %}<option value="{{ value }}" {{ 'selected' if filters.get(key) == value }}>{{ label }}</option>{% endfor %}
+            </select>
+          </label>
+        {% endfor %}
+        <label>{{ _("最低主题分") }}
+          <input type="number" name="min" value="{{ filters.get('min','') }}" placeholder="{{ _('不限') }}" step="any" min="0" max="10">
+        </label>
+        {% if catalog %}{% include "_journal_controls.html" %}{% endif %}
+      </div>
+      {% if journal_unavailable %}<p class="notice">{{ _("无法读取 ShowJCR，请检查本机数据库路径和版本。") }}</p>{% endif %}
+      <div class="med-tools">
+        <button type="submit" class="secondary">{{ _("筛选") }}</button>
+        {% if filters %}<a class="small" href="?lens={{ lens.id }}&amp;tab={{ tab }}">{{ _("清除筛选") }}</a>{% endif %}
+        <span class="muted small">{{ _("前六项按本地规则筛选。引文核对仅检查原文和规则一致性，不能评定研究质量。") }}</span>
+      </div>
+    </form>
     <nav class="tr-tabs" aria-label="{{ _('医学筛选复核') }}">
       {% for key,label in tabs.items() %}
-        <a class="tr-tab {{ 'on' if key == tab }}" href="?lens={{ lens.id }}&amp;tab={{ key }}" {% if key == tab %}aria-current="page"{% endif %}>{{ label }}<i>{{ counts[key] }}</i></a>
+        <a class="tr-tab {{ 'on' if key == tab }}" href="?lens={{ lens.id }}&amp;tab={{ key }}{{ filter_scope }}" {% if key == tab %}aria-current="page"{% endif %}>{{ label }}<i>{{ counts[key] }}</i></a>
       {% endfor %}
     </nav>
-    {% set pending = items|rejectattr('state', 'equalto', 'reviewed')|map(attribute='id')|list %}
-    {% if pending %}
+    {% set pending = items|rejectattr('reviewed_at')|selectattr('score','none')|map(attribute='id')|list %}
+    {% set missing = items|selectattr('missing')|map(attribute='id')|list %}
+    {% if pending or missing %}
       <div class="med-tools">
         {% if enabled %}
+          {% if missing %}
+          <button type="button" id="med-fill" data-ids="{{ missing|join(',') }}">{{ _("仅补本页缺失依据") }} ({{ missing|length }})</button>
+          {% endif %}
+          {% if pending %}
           <button type="button" id="med-score" data-ids="{{ pending|join(',') }}">
-            {{ _("重试本页失败项") if tab == "failed" else _("为本页未复核候选打分并提取依据") }} ({{ pending|length }})
+            {{ _("为本页未打分候选打分") }} ({{ pending|length }})
           </button>
-          <span class="muted small">{{ _("会更新原有主题分，可能产生费用。") }}</span>
+          {% endif %}
+          <span class="muted small">{{ _("补依据保留原评分和人工复核。模型调用可能产生费用。") }}</span>
         {% else %}
           <a href="/tracking?lens={{ lens.id }}#tr-scoring">{{ _("请先打开 AI 筛选。") }}</a>
         {% endif %}
-        <span id="med-live" role="status"></span>
       </div>
+    {% endif %}
+    {% if enabled %}
+    <details id="med-batch" class="med-filters" data-tab="{{ tab }}" data-filling="{{ 1 if filling else 0 }}">
+      <summary>{{ _("跨页补充筛选依据") }}</summary>
+      <p class="muted small">{{ _("按已应用的筛选条件和当前标签，从高分开始。跳过人工复核、已有依据和无摘要的候选。中断后重新预览即可继续。") }}</p>
+      <div class="med-tools">
+        <label>{{ _("本次最多处理") }} <input type="number" id="med-limit" min="1" max="{{ fill_limit }}" value="50" required> {{ _("篇") }}</label>
+        <button class="secondary" id="med-preview" type="button">{{ _("预览清单和用量") }}</button>
+      </div>
+      <div id="med-plan" hidden>
+        <p id="med-estimate" aria-live="polite"></p>
+        <ol id="med-list" class="small"></ol>
+        <button type="button" id="med-apply">{{ _("确认仅补依据") }}</button>
+      </div>
+    </details>
+    <div class="med-tools">
+      <span id="med-live" role="status"></span>
+      <button hidden class="secondary" type="button" id="med-stop">{{ _("当前批次结束后停止") }}</button>
+    </div>
     {% endif %}
     {% for c in items %}
       <article class="tr-card" id="medical-{{ c.id }}">
@@ -49,8 +98,9 @@
           {% if c.failure %}<span class="err-text">{{ failures[c.failure] }}</span>{% endif %}
           {% if c.state != 'reviewed' %}{% for flag in c.flags %}<span class="med-flag">{{ reasons[flag] }}</span>{% endfor %}{% endif %}
           <span class="grow"></span>
-          <span class="muted">{{ c.journal }} {{ c.year or '' }} {{ journal(c) }} {% if c.pmid %} · PMID {{ c.pmid }}{% endif %}</span>
+          <span class="muted">{{ c.journal }} {{ c.year or '' }} {% if c.pmid %} · PMID {{ c.pmid }}{% endif %}</span>
         </div>
+        {{ journal(c, "detail") }}
         <h3 class="tr-title"><a href="/tracking?candidate={{ c.id }}#cand-{{ c.id }}">{{ c.title }}</a></h3>
         {% if c.reason %}<p class="small">{{ c.reason }}</p>{% endif %}
         {% if c.reviewed_at %}
@@ -59,6 +109,13 @@
             <small>{{ c.reviewed_at[:10] }}</small>{% if c.note %} · {{ c.note }}{% endif %}
           </p>
         {% endif %}
+        <div class="med-cues small">
+          <strong>{{ _("本地规则") }}</strong>
+          {% for key,hits in c.cues.items() if hits %}
+            <span><span class="muted">{{ dimensions[key] }}</span>
+            {% for tag,quote in hits.items() %}<b title="{{ quote }}">{{ options[key][tag] }}</b>{% if key == "interaction" and quote %} <q>{{ quote }}</q>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</span>
+          {% endfor %}
+        </div>
         <dl class="med-evidence">
           {% if seer %}
             <dt>{{ _("本地规则") }}</dt><dd><b>{{ sources[c.rule] }}</b> {{ c.rule_quote }}</dd>
@@ -66,12 +123,11 @@
           {% endif %}
           {% if c.ai %}
             <dt>{{ _("AI 研究设计") }}</dt><dd><b>{{ designs[c.ai.design] }}</b> {{ c.ai.design_quote }}</dd>
-            {% if c.ai.design_cues and c.ai.design not in c.ai.design_cues %}
-              <dt>{{ _("本地规则") }}</dt><dd>{% for key in c.ai.design_cues %}{{ designs[key] }}{% if not loop.last %} · {% endif %}{% endfor %}</dd>
-            {% endif %}
           {% endif %}
         </dl>
-        {% if c.abstract %}<details class="small"><summary>{{ _("摘要") }}</summary><p>{{ c.abstract }}</p></details>{% endif %}
+        {% if c.abstract %}<details class="small med-abstract"><summary>{{ _("完整摘要与规则命中原文") }}</summary>
+          <p>{% for text,marked in c.marked %}{% if marked %}<mark>{{ text }}</mark>{% else %}{{ text }}{% endif %}{% endfor %}</p>
+        </details>{% else %}<p class="muted small">{{ _("缺少摘要") }}</p>{% endif %}
         <form class="med-tools med-review" method="post" data-candidate="{{ c.id }}">
           {% if seer %}
             <label>{{ _("SEER 使用情况") }}
@@ -94,8 +150,8 @@
       <p class="ev-empty">{{ _("没有符合当前条件的文献。") }}</p>
     {% endfor %}
     <nav class="tr-actions" aria-label="{{ _('新文献分页') }}">
-      {% if offset %}<a class="ghost-btn" href="?lens={{ lens.id }}&amp;tab={{ tab }}&amp;offset={{ [0,offset-page_size]|max }}">{{ _("上一页") }}</a>{% endif %}
-      {% if offset+page_size < counts[tab] %}<a class="ghost-btn" href="?lens={{ lens.id }}&amp;tab={{ tab }}&amp;offset={{ offset+page_size }}">{{ _("下一页") }}</a>{% endif %}
+      {% if offset %}<a class="ghost-btn" href="?lens={{ lens.id }}&amp;tab={{ tab }}{{ filter_scope }}&amp;offset={{ [0,offset-page_size]|max }}">{{ _("上一页") }}</a>{% endif %}
+      {% if offset+page_size < counts[tab] %}<a class="ghost-btn" href="?lens={{ lens.id }}&amp;tab={{ tab }}{{ filter_scope }}&amp;offset={{ offset+page_size }}">{{ _("下一页") }}</a>{% endif %}
     </nav>
   {% endif %}
 </section>

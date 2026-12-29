@@ -1,5 +1,8 @@
 """Synthetic, local result evidence for SEER comparison and interaction auditing."""
 
+import csv
+import hashlib
+import io
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -209,3 +212,74 @@ def test_pair_pagination_no_duplicates_with_multiple_models(registry, monkeypatc
     assert all(a["total"] == 8 and a["pages"] == 4 for a in pages)
     pairs = {(p["a"]["id"], p["b"]["id"]) for page in pages for p in page["pairs"]}
     assert len(pairs) == 8 and (1, 2) not in pairs and (3, 4) not in pairs
+
+
+def test_population_and_registry_signals_are_separate_from_review(registry):
+    row = dict(ROW, **DETAILS, id=1, paper_id=1, revision="x", version=1, state="confirmed")
+    other = dict(row, id=2, paper_id=2)
+    pair = seer._pair(row, other, None)
+    assert pair["registry"] == pair["population"] == "match" and pair["possible_duplicate"]
+    assert not pair["previous"]
+    for change, field, status in [
+        ({"registry_coverage": ""}, "registry", "missing"),
+        ({"registry_release": "Other release"}, "registry", "different"),
+        ({"histology": "H2"}, "population", "different"),
+        ({"histology": "", "cancer_site": ""}, "population", "missing"),
+    ]:
+        pair = seer._pair(row, dict(other, **change), None)
+        assert pair[field] == status and not pair["possible_duplicate"]
+    assert not seer._pair(row, dict(other, start_year="2021", end_year="2022"), None)["possible_duplicate"]
+    same = dict(row, effect_measure="HR", morphology_code="1234")
+    rows = [same, dict(same, histology="H2"), dict(same, morphology_code="0000"),
+            dict(same, effect_measure="OR"), dict(same, effect_scale="Additive")]
+    assert len(seer.analyze(registry, [{"rows": rows}])["groups"]) == len(rows)
+    assert len(seer._gaps([row, dict(row, effect="OR 1.2")])) == 2
+    assert seer.comparison_key(row) == seer.comparison_key(dict(row, modifier="age"))
+    assert seer._topic(same) != seer._topic(dict(same, histology="H2"))
+    assert seer._topic(same) != seer._topic(dict(same, effect_measure="OR"))
+    assert seer.interaction(dict(row, quote=QUOTE + " P for interaction = 0.40.")) == "check"
+
+
+def test_old_review_context_and_pair_export_only_current_decisions(comparison, registry):
+    web, pid, other, pdf, row, a, b = comparison
+    body = pair_body(comparison)
+
+    def read_items():
+        return [{"paper": {"id": p}, "rows": medical.saved_rows(registry, p, rev)}
+                for p, rev in [(pid, evidence.document_revision(pdf)),
+                               (other, registry.one("SELECT revision FROM medical_results WHERE id=?", (b,))["revision"])]]
+
+    def read_csv(items):
+        result = seer.pairs_csv(registry, items)
+        assert result.startswith("\ufeff") and QUOTE not in result and METHODS not in result
+        return list(csv.DictReader(io.StringIO(result[1:])))
+
+    items = read_items()
+    old_fields = ("paper_id", "id", "version", "revision", "page", "quote", *medical.FIELDS, *DETAILS)
+    snapshot = [[item["rows"][0][k] for k in old_fields] for item in items]
+    assert body["context"] == hashlib.sha256(json.dumps(snapshot, ensure_ascii=False).encode()).hexdigest()
+    assert not read_csv(items)
+    body.update(decision="duplicate", note="=Methods p.1 describes reuse")
+    assert web.post(PAIR_API, json=dict(body, note=" ")).status_code == 400
+    assert web.post(PAIR_API, json=body).status_code == 200
+    item, = read_csv(items[::-1])
+    assert item["decision"] == "duplicate" and item["note"] == "'" + body["note"]
+    assert item["a_result_id"] == str(a) and item["b_result_id"] == str(b)
+    assert item["window"] == "shared" and item["years"] == "1"
+    assert item["a_source"] == f"/reader/{pid}?page=2"
+    route = f"/medical-results-pairs.csv?ids={pid},{other}"
+    response = web.get(route)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    assert response.content.decode() == seer.pairs_csv(registry, items)
+    html = web.get(f"/medical-results?ids={pid},{other}").text
+    assert f"/medical-results-pairs.csv?ids={pid},{other}" in html
+    assert not read_csv(items[:1])
+    assert web.post(f"/api/medical-results/{pid}/save", json=dict(row, id=a, version=1, site_code="C73.9")).json()["ok"]
+    assert not read_csv(items) and not read_csv(read_items())
+    fresh = dict(pair_body(comparison), version=1)
+    assert web.post(PAIR_API, json=fresh).status_code == 200
+    assert len(read_csv(read_items())) == 1
+    with pdf.open("ab") as file:
+        file.write(b"\n% revised\n")
+    assert not read_csv(read_items())
+    assert not list(csv.DictReader(io.StringIO(web.get(route).content.decode("utf-8-sig"))))

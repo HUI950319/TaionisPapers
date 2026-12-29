@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .. import plugins
-from . import mcp_api, plugin_api
+from . import mcp_api, medical_mcp, plugin_api
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "extension_examples"
 EXAMPLE_IDS = {"reading-tools", "event-inspector"}
@@ -38,6 +38,7 @@ def mount_admin(app: FastAPI, config, registry, hooks, csrf_token, templates):
             "plugins": plugins.discover(config), "states": states,
             "labels": LABELS, "token_enabled": plugin_api.token_enabled(registry),
             "mcp_enabled": mcp_api.token_enabled(registry),
+            "medical_enabled": medical_mcp.token_enabled(registry),
         }, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/extensions/install")
@@ -104,3 +105,7 @@ def mount_admin(app: FastAPI, config, registry, hooks, csrf_token, templates):
     @app.post("/api/extensions/mcp-token/{action}")
     def mcp_token(action: str, request: Request, body: dict):
         return change_token(mcp_api, action, request, body)
+
+    @app.post("/api/extensions/medical-mcp-token/{action}")
+    def medical_token(action: str, request: Request, body: dict):
+        return change_token(medical_mcp, action, request, body)

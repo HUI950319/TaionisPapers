@@ -128,12 +128,16 @@ def ignored_paper(registry: Registry, rec: dict) -> int | None:
     return int(r["id"]) if r else None
 
 
-def store_candidate(registry: Registry, rec: dict) -> int:
-    """Create (or reuse) the tracking candidate for a manually added paper."""
+def store_candidate(registry: Registry, rec: dict) -> int | None:
+    """Create or reuse the tracking candidate, leaving conflicting PubMed records untouched."""
     tracking.ensure_schema(registry)
     old = tracking.find_existing(registry, rec)
     now = now_iso()
     if old is not None:
+        if tracking._candidate_blocked(registry, old) or (rec.get("pmid") and old["pmid"] != rec["pmid"]):
+            return None
+        if old["pmid"] and old["doi"] and rec.get("doi") and old["doi"] != rec["doi"]:
+            return None
         urls = list(dict.fromkeys(json.loads(old["oa_urls_json"]) + list(rec.get("oa_urls") or [])))
         registry.execute("UPDATE track_candidates SET oa_urls_json=?, doi=COALESCE(doi, ?), updated_at=? WHERE id=?",
                          (json.dumps(urls), rec.get("doi"), now, old["id"]))
@@ -142,11 +146,12 @@ def store_candidate(registry: Registry, rec: dict) -> int:
         cur = registry.conn.execute(
             "INSERT INTO track_candidates(doi, openalex_id, pmid, title, title_key, abstract, year, pub_date, journal, "
             "authors_json, is_preprint, oa_urls_json, landing, created_at, updated_at, status) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'wanted')",
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (rec.get("doi"), rec.get("openalex_id"), rec.get("pmid"), rec["title"], tracking.title_key(rec["title"]),
              rec.get("abstract") or "", rec.get("year"), rec.get("pub_date"), rec.get("journal") or "",
              json.dumps(rec.get("authors") or [], ensure_ascii=False), int(bool(rec.get("is_preprint"))),
-             json.dumps(rec.get("oa_urls") or []), rec.get("landing") or "", now, now))
+             json.dumps(rec.get("oa_urls") or []), rec.get("landing") or "", now, now,
+             "new" if rec.get("pmid") else "wanted"))
         return int(cur.lastrowid)
 
 
@@ -160,6 +165,10 @@ def add_one(pipeline, kind: str, value: str, take_in=None) -> dict:
         return {**base, "status": "error", "message": f"{type(exc).__name__}: {str(exc)[:160]}"}
     if not rec or not rec.get("title"):
         return {**base, "status": "not_found"}
+    if kind == "pmid":
+        if rec.get("pmid") and str(rec["pmid"]) != value:
+            return {**base, "status": "error", "message": tracking._identity_review(pipeline, "candidate")["message"]}
+        rec = dict(rec, pmid=value)
     out = {**base, "title": rec["title"], "doi": rec.get("doi"), "year": rec.get("year"),
            "author": (rec.get("authors") or [""])[0]}
     pid = in_library(registry, rec)
@@ -174,8 +183,12 @@ def add_one(pipeline, kind: str, value: str, take_in=None) -> dict:
     if pid is not None:  # deleted earlier: restoring is free and keeps fields and groups
         return {**out, "status": "deleted", "paper_id": pid}
     cid = store_candidate(registry, rec)
+    if cid is None:
+        return {**out, "status": "error", "message": tracking._identity_review(pipeline, "candidate")["message"]}
     # Added by hand from the main window: the paper goes to the library, never the trial area.
     res = take_in(pipeline, cid) if take_in else tracking.take_in(pipeline, cid, "library")
+    if res.get("ok") is False:
+        return {**out, "status": "error", "candidate_id": cid, "message": res["message"]}
     if res.get("already"):
         return {**out, "status": "already", "candidate_id": cid}
     if res.get("downloaded"):

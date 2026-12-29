@@ -102,7 +102,7 @@ def _inactive(con):
     # Machine-local credentials and permissions must not be re-granted by importing.
     con.execute("PRAGMA secure_delete=ON")
     for table in ("mobile_library", "mobile_note_receipts", "mcp_read_credentials", "extension_api_credentials",
-                  "maintenance_revisions", "wb_command_rules"):
+                  "medical_mcp_credentials", "maintenance_revisions", "wb_command_rules"):
         if table in tables:
             con.execute(f"DELETE FROM {table}")
     if "track_state" in tables:

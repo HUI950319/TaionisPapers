@@ -244,6 +244,10 @@ def run(skill: Skill, config: Config, registry: Registry, llm: LLMClient, paper_
     user = (f"Title: {row['title']}\nJournal: {row['journal'] or ''} ({row['year'] or ''})\nDOI: {row['doi'] or 'none'}\n"
             f"Scope: main text of the PDF as extracted ({len(text):,} characters; figures are not visible, "
             "only their legends).\n\n===== PAPER TEXT =====\n" + text)
+    if skill.id in ("papermap-close-reading", "nature-paper-xray"):
+        from . import medical_budget
+
+        medical_budget.reserve_read(registry, config)
     res = llm.chat_text("\n".join(system), user, purpose=f"skill:{skill.id}", paper_id=paper_id, max_tokens=16000)
     front = {"skill": skill.id, "skill_name": skill.name, "title": row["title"], "doi": row["doi"],
              "model": res.model, "generated": date.today().isoformat()}

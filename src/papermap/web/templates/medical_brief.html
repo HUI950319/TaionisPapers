@@ -1,26 +1,69 @@
 {% extends "base.html" %}
-{% block title %}{{ _("医学周报") }} · Taionis Papers{% endblock %}
+{% block title %}{{ _(b.heading) }} · Taionis Papers{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/medical-brief.css?v={{ static_v }}">{% endblock %}
 {% block content %}
 <div class="mb-page">
   <header class="tr-head">
-    <h1>{{ _("医学周报") }}</h1>
+    <h1>{{ _(b.heading) }}</h1>
     <span class="grow"></span>
     <a class="ghost-btn" href="/medical-research">{{ _("专题调研") }}</a>
     <a class="ghost-btn" href="/tracking/medical">{{ _("医学筛选复核") }}</a>
+    <a class="ghost-btn" href="/tracking/identity">{{ _("核对 PMID 与 DOI") }}</a>
     <a class="ghost-btn" href="/medical-brief.md?period={{ b.period }}" download>{{ _("下载 Markdown") }}</a>
   </header>
   <nav class="mb-row" aria-label="{{ _('选择时间段') }}">
-    <strong>{{ b.start }} – {{ b.end }}</strong>
+    {% for key, title in b.tabs %}<a class="tr-tab {{ 'on' if b.heading == title and b.period != 'rolling' }}" href="?period={{ key }}">{{ _(title) }}</a>{% endfor %}
     <a class="tr-tab {{ 'on' if b.period == 'rolling' }}" href="/medical-brief">{{ _("最近七天") }}</a>
-    <a class="tr-tab" href="?period={{ b.previous }}">{{ _("上一周") }}</a>
-    {% if b.following %}<a class="tr-tab" href="?period={{ b.following }}">{{ _("下一周") }}</a>{% endif %}
+  </nav>
+  <nav class="mb-row">
+    <strong>{{ b.start }} – {{ b.end }}</strong>
+    <a class="tr-tab" href="?period={{ b.previous }}">{{ _("上一期") }}</a>
+    {% if b.following %}<a class="tr-tab" href="?period={{ b.following }}">{{ _("下一期") }}</a>{% endif %}
     <form method="get" class="mb-row">
-      <input type="week" name="period" required aria-label="{{ _('选择周次') }}" max="{{ b.current }}"
+      <input type="{{ {'week':'week','month':'month','day':'date'}.get(b.kind,'text') }}" name="period" required
+             aria-label="{{ _('选择时间段') }}" {% if b.kind == 'quarter' %}pattern="[0-9]{4}-Q[1-4]" placeholder="2025-Q1"{% elif b.kind == 'year' %}pattern="[0-9]{4}" inputmode="numeric"{% endif %}
              value="{{ b.period if b.period != 'rolling' else b.current }}">
-      <button type="submit" class="secondary">{{ _("查看该周") }}</button>
+      <button type="submit" class="secondary">{{ _("查看简报") }}</button>
     </form>
   </nav>
+  <section id="mb-editions">
+    <div class="mb-row">
+      <button type="button" class="secondary" id="mb-save" data-period="{{ b.period }}">{{ _("归档本期") }}</button>
+      {% set affected = archives|selectattr("affected")|list|length %}
+      <details id="mb-history"><summary>{{ _("历史存档") }} ({{ archives|length }})
+        {% if affected %}<span class="err-text small">{{ _("含可疑 DOI 的版本") }} · {{ affected }}</span>{% endif %}</summary>
+        <p class="muted small">{{ _("每周回顾开启时，自动保存上个完整自然周。手动归档保留修订版，内容相同不重复保存。") }}</p>
+        {% if affected %}<p class="small">{{ _("更正版仅更新已核对的 DOI 链接，保留原版和当时的统计。") }}</p>{% endif %}
+        <ul>{% for a in archives %}
+          <li><a href="/medical-brief/archive/{{ a.id }}.md" download>{{ a.start }} – {{ a.end }} · {{ _("最近七天") if a.period == "rolling" else a.period }} · v{{ a.revision }}</a>
+            <small class="muted">{{ a.created_at[:16]|replace("T"," ") }} UTC</small>
+            {% if a.affected %}<div class="mb-row mb-correction small">
+              <span class="err-text">{{ _("原版 DOI 与 PubMed 记录不符") }} · PMID {{ a.affected|join(", ") }}</span>
+              {% if a.corrected %}<a href="/medical-brief/archive/{{ a.corrected.id }}.md" download>{{ _("下载更正版") }} · v{{ a.corrected.revision }}</a>
+              {% elif a.ready %}<button type="button" class="secondary small" data-correct="{{ a.id }}">{{ _("另存 DOI 更正版") }}</button>
+              {% else %}<a href="/tracking/identity">{{ _("核对 PMID 与 DOI") }}</a>{% endif %}
+            </div>{% endif %}</li>
+        {% endfor %}</ul>
+      </details>
+      <span role="status" id="mb-feedback" class="small"></span>
+    </div>
+    {% if b.bindings %}
+    <details id="mb-bindings"><summary>{{ _("主题绑定") }}</summary>
+      <p class="muted small">{{ _("自动匹配视角名称、关键词及项目名称和目标，忽略视角描述。可多选，全部取消则不计入周报。不会修改已有评分。") }}</p>
+      {% for lens in b.bindings %}
+        <form class="mb-row" data-lens="{{ lens.id }}">
+          <strong>{{ lens.name }}</strong>
+          <small class="muted">{{ _("自动匹配") if lens.auto else _("手动绑定") }}</small>
+          {% for key, label in topics.items() %}
+            <label><input type="checkbox" value="{{ key }}" {{ 'checked' if key in lens.topics }}> {{ label }}</label>
+          {% endfor %}
+          <button type="submit" class="small secondary">{{ _("保存绑定") }}</button>
+          {% if not lens.auto %}<button type="button" class="small ghost">{{ _("恢复自动匹配") }}</button>{% endif %}
+        </form>
+      {% endfor %}
+    </details>
+    {% endif %}
+  </section>
   <section>
     <div class="mb-row"><h2>{{ _("本期新发现") }}</h2>
       <a href="/tracking/brief">{{ _("科研情报") }}</a></div>
@@ -28,6 +71,13 @@
       <div><b>{{ b.total }}</b>{{ _("全部候选") }}</div>
       <div><b>{{ b.high if b.topics[-1].lenses else '—' }}</b>{{ _("医学主题分 ≥ 6") }}</div>
       <div><b>{{ b.seer.used if b.topics[0].lenses else '—' }}</b>{{ _("人工确认使用 SEER") }}</div>
+    </div>
+    {% set prior = b.comparison %}
+    <div class="mb-row small">
+      <b>{{ _("与前一期比较") }}</b><span>{{ prior.start }} – {{ prior.end }}</span>
+      <span>{{ _("全部候选") }} {{ prior.total }} → {{ b.total }}</span>
+      {% if b.topics[-1].lenses %}<span>{{ _("高分候选") }} {{ prior.high }} → {{ b.high }}</span>{% endif %}
+      {% if b.partial %}<span class="muted">{{ _("本期尚未结束，前期为完整周期。") }}</span>{% endif %}
     </div>
     <div class="mb-table"><table>
       <thead><tr><th>{{ _("医学主题") }}</th>{% for label in metrics.values() %}<th>{{ label }}</th>{% endfor %}</tr></thead>
@@ -58,11 +108,42 @@
             <a href="/tracking?candidate={{ p.id }}#cand-{{ p.id }}">{{ p.title }}</a>
             <div class="small muted">{% for label in p.topics %}{{ label }} · {% endfor %}{{ statuses[p.status] }}
               {% if p.url %} · <a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">{{ p.doi }}</a>{% endif %}
-              {% if p.pmid %} · PMID {{ p.pmid }}{% endif %}</div></li>
+              {% if p.pubmed %} · <a href="{{ p.pubmed }}" target="_blank" rel="noopener noreferrer">PMID {{ p.pmid }}</a>
+              {% elif p.pmid %} · PMID {{ p.pmid }}{% endif %}
+              {% if p.warning %} · <a href="/tracking/identity" class="err-text">{{ _("DOI 待核对") }}</a>{% endif %}</div></li>
         {% endfor %}
         </ol>
       </details>
     {% endif %}
+  </section>
+  <section>
+    <div class="mb-row"><h2>{{ _("新旧证据对照") }}</h2><a href="/evidence">{{ _("证据笔记") }}</a></div>
+    <p class="muted small">{{ _(b.pair_note) }}</p>
+    {% for p in b.pairs %}
+    <article class="mb-pair">
+      <div class="mb-row"><strong>{{ _(p.label) }}</strong><a href="/evidence?question={{ p.qid }}&amp;view=compare">{{ p.question }}</a><span>{{ _(p.dimension) }}</span></div>
+      <div class="mb-sides">
+      {% for label, item in [(_("前期摘录"),p.old),(_("本期摘录"),p.new)] %}
+        <div>
+          <small>{{ label }} · {{ item.date }} · {{ _(item.stance) }}</small>
+          <p><a href="{{ item.url }}">{{ item.title }} · PDF {{ item.page }}</a></p>
+          <p>{{ item.quote }}</p>
+          <small>{{ _("已定位原句") if item.located else _("需核对原文") }}</small>
+        </div>
+      {% endfor %}
+      </div>
+      <details><summary>{{ _("研究可比性核对") }}</summary>
+        <p class="muted small">{{ _("仅对照与摘录页码、原句和版本一致的已确认结果。") }}</p>
+        <div class="mb-table"><table>
+          <thead><tr><th>{{ _("维度") }}</th><th>{{ _("前期摘录") }}</th><th>{{ _("本期摘录") }}</th><th>{{ _("状态") }}</th></tr></thead>
+          <tbody>{% for check in p.checks %}<tr><th>{{ _(check.label) }}</th><td>{{ check.old or '—' }}</td><td>{{ check.new or '—' }}</td><td>{{ _(check.state) }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+      </details>
+    </article>
+    {% else %}<p class="muted">{{ _("本期暂无可配对的跨文献摘录。") }}</p>{% endfor %}
+    <h2>{{ _("新增研究机会") }}</h2>
+    {% for g in b.opportunities %}<p><a href="/evidence?question={{ g.qid }}">{{ g.title }}</a> · {{ g.text }}</p>
+    {% else %}<p class="muted">{{ _("本期暂无新增且仍开放的证据缺口。") }}</p>{% endfor %}
   </section>
   <section>
     <div class="mb-row"><h2>{{ _("来源覆盖") }}</h2><a href="/tracking">{{ _("来源与补查") }}</a></div>
@@ -77,6 +158,30 @@
     </table></div>
     {% else %}<p class="muted">{{ _("暂无来源检查记录。") }}</p>{% endif %}
     <p class="muted small">{{ _("同一候选可被多个来源命中。检查失败或记录缺失时，命中数只反映已保存的记录。") }}</p>
+    {% if b.issues %}
+    <details open id="mb-issues">
+      <summary>{{ _("当前需关注的订阅") }} ({{ b.issues|length }})</summary>
+      <ul>{% for item in b.issues %}<li>{{ item.label }}
+        {% if item.failed %} · <span class="err-text">{{ _("当前失败") }} {{ item.failed|join(", ") }}</span>{% endif %}
+        {% if item.never %} · {{ _("尚未首查") }} {{ item.never|join(", ") }}{% endif %}
+        {% if item.window %} · {{ _("未完成的 PubMed 窗口") }} {{ item.window.fetched }}/{{ item.window.total if item.window.total is not none else '—' }}{% endif %}
+      </li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    {% if b.retries %}
+    <details open id="mb-retries"><summary>{{ _("调研检索失败记录（累计）") }}</summary>
+      <ul>{% for p in b.retries %}<li><a href="/medical-research?plan={{ p.id }}">{{ p.title }}</a>
+        · {{ _("重试成功") }} {{ p.recovered }} · {{ _("尚未恢复") }} {{ p.unresolved }}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    {% if b.backlog %}
+    <details open id="mb-backlog"><summary>{{ _("全库高分候选待补依据") }} (≥ {{ "%g"|format(b.threshold) }})</summary>
+      <ul>{% for lens in b.backlog %}<li>
+        <a href="/tracking/medical?lens={{ lens.id }}&amp;tab=all&amp;min={{ b.threshold }}&amp;credibility=missing">{{ lens.name }}</a>
+        · {{ _("可补依据") }} {{ lens.ready }}/{{ lens.missing }} · {{ _("跳过无摘要") }} {{ lens.missing - lens.ready }}
+      </li>{% endfor %}</ul>
+    </details>
+    {% endif %}
   </section>
   <section>
     <h2>{{ _("全库证据变动") }}</h2>

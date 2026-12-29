@@ -146,6 +146,8 @@ def serve(control, cfg, reg, pipe, listener, origin, start_page, background):
         from . import reading_workspace
 
         start_page, app.state.reading_resume = reading_workspace.restore(cfg, reg)
+        if start_page == "/":
+            start_page = "/today"
     app.state.native_glass = sys.platform == "darwin"
     if app.state.native_glass:
         from AppKit import NSWorkspace

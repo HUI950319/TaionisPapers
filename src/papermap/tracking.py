@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import threading
+import time
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -21,7 +22,7 @@ from pathlib import Path
 import httpx
 from rapidfuzz import fuzz, process
 
-from . import discovery, pubmed_watch, showjcr
+from . import discovery, medical_budget, pubmed_watch, showjcr
 from . import tracking_recovery as recovery
 from .doi import normalize as norm_doi
 from .europe_pmc import EuropePMC
@@ -92,12 +93,14 @@ CANDIDATE_COLUMNS = {"dest": "TEXT NOT NULL DEFAULT 'library'",  # trial (试读
 
 
 def ensure_schema(registry: Registry) -> None:
-    registry.ensure_schema(SCHEMA, {"track_candidates": CANDIDATE_COLUMNS, "track_watches": {"previous_query": "TEXT"}})
+    registry.ensure_schema(SCHEMA, {"track_candidates": CANDIDATE_COLUMNS, "track_watches": {"previous_query": "TEXT"},
+                                    "track_cursors": {"failures": "INTEGER NOT NULL DEFAULT 0"}})
 
 
 def settings(config) -> dict:
     t = config.raw.get("tracking") or {}
     return {"enabled": t.get("enabled", True) is not False, "model_rank": t.get("model_rank", True) is not False,
+            "daily_time": t.get("daily_time") or "",
             "digest": t.get("digest", True) is not False,
             "model_top": int(t.get("model_top", 30) or 0), "per_query": int(t.get("per_query", 50) or 50)}
 
@@ -179,14 +182,24 @@ def watches(registry: Registry) -> list[dict]:
     ensure_schema(registry)
     windows = {r["watch_id"]: dict(r) for r in registry.query(
         "SELECT watch_id,since,through,total,fetched,filtered,duplicates,added,finished FROM track_pubmed_windows")}
+    cursors = {}
+    for c in registry.query("SELECT * FROM track_cursors ORDER BY watch_id, source"):
+        cursors.setdefault(c["watch_id"], {})[c["source"]] = dict(
+            c, source_label=SOURCE_NAMES.get(c["source"], c["source"]),
+            failures=max(c["failures"], int(bool(c["last_error"]))),
+            last_error=_failure_label(c["last_error"]) if c["last_error"] else None)
     out = []
     for w in registry.query("SELECT * FROM track_watches ORDER BY kind='cites' DESC, kind, label"):
         d = dict(w)
         d["kind_label"] = KINDS.get(d["kind"], d["kind"])
         d["pubmed_window"] = windows.get(w["id"])
-        d["cursors"] = [dict(c, source_label=SOURCE_NAMES.get(c["source"], c["source"]),
-                             last_error=_failure_label(c["last_error"]) if c["last_error"] else None)
-                        for c in registry.query("SELECT * FROM track_cursors WHERE watch_id=?", (w["id"],))]
+        past = cursors.get(w["id"], {})
+        d["cursors"] = list(past.values())
+        d["sources"] = [past.get(src.name) or dict(source=src.name, source_label=SOURCE_NAMES[src.name], never=True)
+                        for src in (OpenAlexSource, PubMedSource, BioRxivSource) if src.supports(w["kind"])]
+        if "europepmc" in past:
+            d["sources"].append(past["europepmc"])
+        d["first_run"] = bool(w["enabled"] and any(c.get("never") for c in d["sources"]))
         out.append(d)
     return out
 
@@ -324,7 +337,8 @@ class OpenAlexSource:
     def __init__(self, metadata):
         self.md = metadata
 
-    def supports(self, kind: str) -> bool:
+    @staticmethod
+    def supports(kind: str) -> bool:
         return kind in ("field", "cites", "author", "gap", "query")
 
     def _get(self, flt: str, search: bool, per_page: int) -> list[dict]:
@@ -447,7 +461,8 @@ class PubMedSource:
         self.md = metadata
         self.timeout = timeout or httpx.Timeout(30, connect=12)
 
-    def supports(self, kind: str) -> bool:
+    @staticmethod
+    def supports(kind: str) -> bool:
         return kind in ("field", "gap", "query", "pubmed")
 
     def _get(self, path: str, params: dict) -> httpx.Response:
@@ -606,7 +621,8 @@ class BioRxivSource:
         self._since: dict[str, date] = {}
         self._texts: dict[str, TextBatch] = {}
 
-    def supports(self, kind: str) -> bool:
+    @staticmethod
+    def supports(kind: str) -> bool:
         return kind in ("field", "gap", "query")
 
     def _window(self, server: str, since: date) -> list[dict]:
@@ -680,12 +696,14 @@ def _library_keys(registry: Registry):
 
 
 def _gap_matches(registry: Registry, text: str) -> list[int]:
-    low = text.lower()
+    from .gaps import matched_terms, wrong_organ
+
     out = []
     for g in registry.query("SELECT g.id, g.terms_json FROM question_gaps g JOIN evidence_questions q ON q.id=g.question_id "
                             "WHERE g.status='open' AND q.status='active'"):
         terms = json.loads(g["terms_json"] or "[]")
-        if terms and sum(1 for t in terms if t.lower() in low) >= min(2, len(terms)):
+        matches = matched_terms(text, terms)
+        if terms and len(matches) >= min(2, len(terms)) and not wrong_organ(terms, matches, [text]):
             out.append(g["id"])
     return out
 
@@ -760,6 +778,22 @@ def upsert(registry: Registry, rec: dict, watch_id: int, source: str, lib: tuple
     gaps = _gap_matches(registry, f"{rec.get('title', '')} {rec.get('abstract', '')}")
     now = now_iso()
     old = find_existing(registry, rec, titles=titles)
+    # A historical reference DOI can belong to a completely different PubMed article.
+    # Preserve both PMIDs, never borrow its links, and require a fresh check before import.
+    conflict = set()
+    if old and old["pmid"] and rec.get("pmid"):
+        if old["pmid"] != rec["pmid"]:
+            conflict.add(old["id"])
+            old = registry.one("SELECT * FROM track_candidates WHERE pmid=?", (rec["pmid"],))
+            rec = dict(rec, doi=None, openalex_id=None, oa_urls=[],
+                       landing=f"https://pubmed.ncbi.nlm.nih.gov/{rec['pmid']}/")
+        elif source == "pubmed":
+            previous = {u for u in json.loads(old["oa_urls_json"]) if u.startswith("pmc:")}
+            current = {u for u in rec.get("oa_urls") or [] if u.startswith("pmc:")}
+            if ((rec.get("doi") and old["doi"] and rec["doi"] != old["doi"])
+                    or (previous and current and previous != current)):
+                conflict.add(old["id"])
+                rec = dict(rec, doi=None, oa_urls=[])
     issns = showjcr.issns(old["journal_issns"] if old else "", rec.get("journal_issns"))
     # The subscription checkpoint and its batch of candidates commit together.
     with registry._lock, (nullcontext() if registry.conn.in_transaction else registry.conn):  # noqa: SLF001
@@ -785,6 +819,10 @@ def upsert(registry: Registry, rec: dict, watch_id: int, source: str, lib: tuple
                 (rec.get("doi"), rec.get("openalex_id"), rec.get("pmid"), rec.get("abstract") or "",
                  json.dumps(merged_urls), json.dumps(merged_refs),
                  json.dumps(sorted(set(json.loads(old["gaps_json"])) | set(gaps))), now, issns, cid))
+        if conflict:
+            from .medical_identity import flag_conflict
+            for candidate in conflict | {cid}:
+                flag_conflict(registry.conn, candidate)
         registry.conn.execute("INSERT OR IGNORE INTO track_hits(candidate_id, watch_id, source, found_at) VALUES (?,?,?,?)",
                               (cid, watch_id, source, now))
     return cid, new
@@ -808,13 +846,24 @@ def _profile(registry: Registry) -> str:
 
 
 def model_rank(llm, registry: Registry, top: int = 30, language="Chinese") -> int:
-    """Re-rank the best-scoring unranked candidates with the main model (one call)."""
+    """Rank unscored candidates in bounded batches, with the whole available abstract."""
+    from . import screening
+
     rows = registry.query("SELECT id, title, abstract, journal, year FROM track_candidates WHERE status='new' "
                           "AND model_score IS NULL ORDER BY score DESC, id DESC LIMIT ?", (top,))
-    if not rows:
-        return 0
+    ranked = 0
+    for batch in screening.candidate_batches(rows):
+        allowed = medical_budget.reserve(registry, llm.config, "rank", len(batch))
+        if allowed:
+            ranked += _rank_batch(llm, registry, batch[:allowed], language)
+        if allowed < len(batch):
+            break
+    return ranked
+
+
+def _rank_batch(llm, registry, rows, language):
     refs = {f"C{r['id']}": r["id"] for r in rows}
-    items = "\n\n".join(f"[C{r['id']}] {r['title']} ({r['journal']} {r['year'] or ''})\n{(r['abstract'] or '')[:900]}"
+    items = "\n\n".join(f"[C{r['id']}] {r['title']} ({r['journal']} {r['year'] or ''})\n{r['abstract'] or ''}"
                         for r in rows)
     system = ("You help a biomedical researcher triage new papers against their own library. For each candidate, "
               "rate 0-10 how worth reading it is for THIS researcher (10 = directly answers one of their questions or "
@@ -922,18 +971,23 @@ class _Round:
             src.client.http.close()
 
 
-def run(pipeline, force: bool = False, *, retry_source: str = "") -> dict:
-    """Run a normal tracking pass or retry the failed watches for only one provider."""
+def run(pipeline, force: bool = False, *, retry_source: str = "", watch_id: int = 0, scheduled=False) -> dict:
+    """Run all watches, retry failed sources or check only the untried sources of one watch."""
     registry, config = pipeline.registry, pipeline.config
     if retry_source and retry_source not in SOURCE_NAMES:
         raise ValueError("Invalid tracking source")
+    if type(watch_id) is not int or not 0 <= watch_id < 2**63 or (watch_id and (retry_source or force)):
+        raise ValueError("Invalid tracking watch")
     ensure_schema(registry)
     if not _run_lock.acquire(blocking=False):
         return {"ok": False, "message": "正在检查中"}
     task = registry.activity.start("tracking", "/tracking")
     outcome = "error"
     try:
-        if retry_source:
+        if scheduled and not _claim_check(registry, config):
+            outcome = "done"
+            return {"ok": True, "skipped": True}
+        if retry_source or watch_id:
             # A newly created library may be retried before a full watch sync.
             # Candidate scoring reads the gap tables without rebuilding watches.
             from . import gaps
@@ -953,7 +1007,8 @@ def run(pipeline, force: bool = False, *, retry_source: str = "") -> dict:
             srcs = sources(pipeline)  # bioRxiv reuses one download for every watch
             if retry_source:
                 srcs = {retry_source: srcs[retry_source]}
-            watches = registry.query("SELECT * FROM track_watches WHERE enabled=1 ORDER BY id")
+            watches = registry.query("SELECT * FROM track_watches WHERE enabled=1 AND (?=0 OR id=?) ORDER BY id",
+                                     (watch_id, watch_id))
             for index, w in enumerate(watches):
                 recovery.publish(registry, source=retry_source or "all", done=index, total=len(watches),
                                  new=len(batch.discovered))
@@ -961,6 +1016,8 @@ def run(pipeline, force: bool = False, *, retry_source: str = "") -> dict:
                     if not src.supports(w["kind"]):
                         continue
                     cur = registry.one("SELECT * FROM track_cursors WHERE watch_id=? AND source=?", (w["id"], name))
+                    if watch_id and cur:
+                        continue
                     if retry_source and not (cur and cur["last_error"]):
                         continue
                     last = cur["last_success"] if cur else None
@@ -973,11 +1030,14 @@ def run(pipeline, force: bool = False, *, retry_source: str = "") -> dict:
             rescore(registry, touched[start:start + 500])
         discovered, errors = batch.discovered, batch.errors
         found_new = len(discovered)
-        if retry_source:
+        if retry_source or watch_id:
             # Partial runs do not reset the daily timer or trigger model calls.
             outcome = "needs_review" if errors else "done"
             return {"ok": True, "new": found_new, "ranked": 0, "errors": errors,
                     "supplemented": batch.supplemented}
+        # Discovery has committed its cursors. Resuming a model job must never
+        # start another daily search, even if the process exits mid-screening.
+        _state(registry, "last_run", now_iso())
         ranked = 0
         if st["model_rank"] and st["model_top"] and config.model_ready():
             try:
@@ -991,8 +1051,10 @@ def run(pipeline, force: bool = False, *, retry_source: str = "") -> dict:
             screening.after_run(pipeline, discovered)
         except Exception as exc:  # noqa: BLE001 - a lens failing never stops the run
             errors.append(f"AI 筛选：{str(exc)[:200]}")
-        prune(registry)
-        _state(registry, "last_run", now_iso())
+        # A deferred candidate may have a low free score precisely because it is awaiting a model slot.
+        caps = medical_budget.limits(config)
+        if caps["rank"] is None and caps["review"] is None:
+            prune(registry)
         from . import tracking_translate
 
         tracking_translate.start(pipeline)
@@ -1072,29 +1134,76 @@ def digest_for_page(registry: Registry) -> dict | None:
     return {"at": last["at"], "items": items} if items else None
 
 
-def due(registry: Registry) -> bool:
+def next_check(registry: Registry, config=None, *, now=None) -> datetime:
+    """Return a local wall time. One catch-up covers all missed dates through today."""
     ensure_schema(registry)
+    now = now or datetime.now()
     last = _state(registry, "last_run")
-    if not last:
+    previous = datetime.fromisoformat(last) if last else None
+    raw = (config.raw.get("tracking") or {}) if config else {}
+    daily = raw.get("daily_time")
+    if not daily:
+        if not previous:
+            return now
+        return (previous + timedelta(hours=RUN_EVERY_H)).astimezone().replace(tzinfo=None)
+    today = now.date()
+    claim = _state(registry, "scheduled_day")
+    completed = previous.astimezone().date() if previous else None
+    if claim:
+        completed = max(completed or date.min, date.fromisoformat(claim))
+    target = completed + timedelta(days=1) if completed else today
+    if raw.get("daily_since"):
+        start = date.fromisoformat(raw["daily_since"])
+        target = max(target, start) if completed else start
+    return datetime.combine(target, datetime.strptime(daily, "%H:%M").time())
+
+
+def due(registry: Registry, config=None, *, now=None) -> bool:
+    now = now or datetime.now()
+    return next_check(registry, config, now=now) <= now
+
+
+def _claim_check(registry, config):
+    # Recheck under the write lock after a manual run, restart, or another scheduler's tick.
+    with registry.transaction() as db:
+        now = datetime.now()
+        st = settings(config)
+        if not st["enabled"] or not due(registry, config, now=now):
+            return False
+        if st["daily_time"]:
+            db.execute("INSERT OR REPLACE INTO track_state(key,value) VALUES ('scheduled_day',?)",
+                       (now.date().isoformat(),))
         return True
-    return datetime.now(timezone.utc) - datetime.fromisoformat(last) > timedelta(hours=RUN_EVERY_H)
 
 
 def run_scheduler(pipeline, stop: threading.Event | None = None, interval_s: float = 1800) -> None:
-    """Check once at startup when due, then every half hour (so a day off is caught up on next start)."""
+    """Poll wall-clock schedules every minute without accelerating the other maintenance jobs."""
     stop = stop or threading.Event()
     stop.wait(60)  # let startup work (migration, indexing) go first
     try:
         maybe_migrate_wanted(pipeline)
     except Exception as exc:  # noqa: BLE001
         log.warning("moving the to-download list failed: %s", exc)
+    next_maintenance = 0
     while not stop.is_set():
+        maintenance = time.monotonic() >= next_maintenance
         try:
-            if settings(pipeline.config)["enabled"] and due(pipeline.registry):
-                run(pipeline)
+            st = settings(pipeline.config)
+            if (maintenance or st["daily_time"]) and st["enabled"] and due(pipeline.registry, pipeline.config):
+                run(pipeline, scheduled=True)
         except Exception as exc:  # noqa: BLE001
             log.exception("literature tracking failed")
             pipeline.registry.log("error", f"Literature tracking failed: {exc}")
+        if not stop.is_set() and not _run_lock.locked():
+            try:
+                from . import screening
+
+                screening.resume_due(pipeline)
+            except Exception:  # noqa: BLE001 - other maintenance must keep running
+                log.exception("could not resume interrupted screening")
+        if not maintenance:
+            stop.wait(min(60, max(0, next_maintenance - time.monotonic())))
+            continue
         try:
             from . import clips
 
@@ -1111,6 +1220,12 @@ def run_scheduler(pipeline, stop: threading.Event | None = None, interval_s: flo
         try:
             from . import medical_brief
 
+            medical_brief.maybe_archive(pipeline)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("medical brief archive failed: %s", type(exc).__name__)
+        try:
+            from . import medical_brief
+
             medical_brief.maybe_check(pipeline)
         except Exception as exc:  # noqa: BLE001
             log.warning("medical notice check failed: %s", type(exc).__name__)
@@ -1120,7 +1235,8 @@ def run_scheduler(pipeline, stop: threading.Event | None = None, interval_s: flo
             evaluate.maybe_auto(pipeline)
         except Exception as exc:  # noqa: BLE001
             log.warning("squad model review failed: %s", exc)
-        stop.wait(interval_s)
+        next_maintenance = time.monotonic() + interval_s
+        stop.wait(min(60, interval_s))
 
 
 def prune(registry: Registry, days: int = 90) -> None:
@@ -1152,6 +1268,9 @@ def sync_library(registry: Registry) -> None:
     if not rows:
         registry._tracking_sync = token
         return
+    from .medical_identity import unsafe_ids
+    rejected = unsafe_ids(registry, [r["id"] for r in rows])
+    rows = [r for r in rows if r["id"] not in rejected]
     stamp = now_iso()
     for start in range(0, len(rows), 256):
         with registry.transaction() as db:
@@ -1445,6 +1564,61 @@ def expand_urls(urls: list[str]) -> list[str]:
     return out
 
 
+def _identity_review(pipeline, reason: str) -> dict:
+    from . import i18n
+
+    messages = {
+        "candidate": "请先核对这条候选的 PubMed 题录，确认编号后再收录。",
+        "identifier": "下载的 PDF 编号与候选不符或存在冲突。未收录，请核对原文后手动导入。",
+        "title": "下载的 PDF 首页题名与候选无法匹配。未收录，请核对原文后手动导入。",
+        "unverified": "无法核实下载的 PDF 是否为本篇正文。未收录，请核对原文后手动导入。",
+    }
+    return {"ok": False, "manual": True, "downloaded": False, "reason": reason,
+            "message": i18n.translate(i18n.config_language(pipeline.config), messages[reason])}
+
+
+def _candidate_blocked(registry, c) -> bool:
+    if not c["pmid"]:
+        return False
+    from .medical_identity import blocked
+
+    return blocked(registry, c["id"])
+
+
+def _candidate_changed(registry, c) -> bool:
+    # A check or repair can finish while the publisher is responding.
+    current = registry.one("SELECT * FROM track_candidates WHERE id=?", (c["id"],))
+    keys = ("pmid", "doi", "title", "status", "paper_id", "oa_urls_json", "landing")
+    return current is None or any(current[k] != c[k] for k in keys) or _candidate_blocked(registry, current)
+
+
+def _take_download(pipeline, c, url: str, name: str) -> tuple[Path | None, str]:
+    import tempfile
+
+    from .pdf_import import publish_pdf, staged_file
+    from .tracking_pdf_identity import check
+
+    folder = pipeline.config.imported_dir
+    if not c["pmid"]:
+        return _download(url, folder, name), ""
+    # The import folder is watched. Even a short-lived unverified .pdf there can start an import.
+    with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".tracking-") as private:
+        path = _download(url, Path(private), "paper.pdf")
+        if path is None:
+            return None, ""
+        reason = check(path, c["title"], c["doi"], c["pmid"])
+        if reason:
+            return None, reason
+        if _candidate_changed(pipeline.registry, c):
+            return None, "candidate"
+        # Only move files created in this private directory. Other paths belong to the user.
+        if Path(path).parent.resolve() != Path(private).resolve() or Path(path).is_symlink():
+            return None, "unverified"
+        with staged_file(folder) as tmp:
+            Path(path).replace(tmp)
+            return publish_pdf(tmp, name), ""
+
+
 def take_in(pipeline, cid: int, dest: str | None = None) -> dict:
     """Fetch a legal open-access PDF for a candidate and hand it to the normal import.
 
@@ -1458,8 +1632,9 @@ def take_in(pipeline, cid: int, dest: str | None = None) -> dict:
     c = registry.one("SELECT * FROM track_candidates WHERE id=?", (cid,))
     if c is None:
         raise ValueError("这条候选不存在。")
+    if _candidate_blocked(registry, c):
+        return _identity_review(pipeline, "candidate")
     dest = dest if dest in ("trial", "library") else trial.settings(pipeline.config)["take_in_to"]
-    registry.execute("UPDATE track_candidates SET dest=? WHERE id=?", (dest, cid))
     sync_library(registry)
     if registry.one("SELECT status FROM track_candidates WHERE id=?", (cid,))["status"] == "imported":
         return {"ok": True, "already": True}
@@ -1472,14 +1647,28 @@ def take_in(pipeline, cid: int, dest: str | None = None) -> dict:
         except Exception:  # noqa: BLE001
             urls = []
     name = (c["doi"] or c["title_key"][:60] or f"candidate-{cid}").replace("/", "_") + ".pdf"
+    rejected = ""
     for u in expand_urls(urls):
-        path = _download(u, pipeline.config.imported_dir, name)
+        path, reason = _take_download(pipeline, c, u, name)
+        if reason == "candidate":
+            return _identity_review(pipeline, reason)
+        if reason and rejected != "identifier":
+            rejected = reason
         if path is not None:
-            registry.execute("UPDATE track_candidates SET status='wanted', decided_at=? WHERE id=?", (now_iso(), cid))
+            registry.execute("UPDATE track_candidates SET status='wanted', decided_at=?, dest=? WHERE id=?",
+                             (now_iso(), dest, cid))
             pipeline.take_in_paths[str(Path(path).expanduser().resolve())] = (cid, dest)
             threading.Thread(target=_import_then_sync, args=(pipeline, path), daemon=True).start()
             registry.log("info", f"Tracking: downloaded open-access PDF for {c['doi'] or c['title'][:60]}")
             return {"ok": True, "downloaded": True, "url": u, "dest": dest}
+    if c["pmid"] and _candidate_changed(registry, c):
+        return _identity_review(pipeline, "candidate")
+    if rejected:
+        # A rejected copy is not evidence that no free copy exists. Never migrate it to a placeholder.
+        if c["status"] == "wanted":
+            registry.execute("UPDATE track_candidates SET status='new' WHERE id=? AND status='wanted'", (cid,))
+        return _identity_review(pipeline, rejected)
+    registry.execute("UPDATE track_candidates SET dest=? WHERE id=?", (dest, cid))
     pid = await_pdf(pipeline, cid, dest)
     return {"ok": True, "downloaded": False, "awaiting": True, "paper_id": pid, "dest": dest,
             "landing": c["landing"] or (f"https://doi.org/{c['doi']}" if c["doi"] else "")}
@@ -1522,8 +1711,7 @@ def await_pdf(pipeline, cid: int, dest: str) -> int:
     return pid
 
 
-# The new-literature page does not wait for the PDF search: the card leaves at once and the result
-# is asked for afterwards (``take_status``).
+# PubMed cards stay visible during the search so a failed check can be handled on the same card.
 _taking: dict[int, dict] = {}
 _taking_lock = threading.Lock()
 
@@ -1531,19 +1719,25 @@ _taking_lock = threading.Lock()
 def take_in_background(pipeline, cid: int, dest: str | None = None) -> dict:
     registry = pipeline.registry
     ensure_schema(registry)
-    c = registry.one("SELECT status FROM track_candidates WHERE id=?", (cid,))
+    c = registry.one("SELECT id, status, pmid FROM track_candidates WHERE id=?", (cid,))
     if c is None:
         raise ValueError("这条候选不存在。")
     if c["status"] == "imported":
         return {"ok": True, "already": True}
+    if _candidate_blocked(registry, c):
+        return _identity_review(pipeline, "candidate")
+    pending = {"ok": True, "pending": True}
+    if c["pmid"]:
+        pending["checking"] = True
     with _taking_lock:
         if _taking.get(cid, {}).get("running"):
-            return {"ok": True, "pending": True}
+            return pending
         _taking[cid] = {"running": True}
         if len(_taking) > 200:
             for k in [k for k, v in _taking.items() if not v.get("running")][:100]:
                 _taking.pop(k, None)
-    registry.execute("UPDATE track_candidates SET status='wanted', decided_at=? WHERE id=?", (now_iso(), cid))
+    if not c["pmid"]:
+        registry.execute("UPDATE track_candidates SET status='wanted', decided_at=? WHERE id=?", (now_iso(), cid))
 
     def work() -> None:
         task = registry.activity.start("take", f"/tracking?candidate={cid}#cand-{cid}")
@@ -1552,12 +1746,13 @@ def take_in_background(pipeline, cid: int, dest: str | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001 - reported to the page, never raised in a thread
             log.warning("taking in candidate %s failed: %s", cid, exc)
             res = {"ok": False, "message": str(exc)[:300]}
-        task.finish("error" if not res["ok"] else "needs_review" if res.get("awaiting") else "done")
+        review = res.get("manual") or res.get("awaiting")
+        task.finish("needs_review" if review else "done" if res["ok"] else "error")
         with _taking_lock:
             _taking[cid] = {"running": False, **res}
 
     threading.Thread(target=work, daemon=True, name=f"take-in-{cid}").start()
-    return {"ok": True, "pending": True}
+    return pending
 
 
 def take_status(cid: int) -> dict:
@@ -1586,12 +1781,12 @@ def migrate_wanted(pipeline) -> int:
     registry = pipeline.registry
     ensure_schema(registry)
     sync_library(registry)
-    rows = registry.query("SELECT id, dest FROM track_candidates WHERE status='wanted'")
+    rows = registry.query("SELECT id, dest, pmid FROM track_candidates WHERE status='wanted'")
     with _taking_lock:
         busy = {k for k, v in _taking.items() if v.get("running")}
     n = 0
     for r in rows:
-        if r["id"] in busy:
+        if r["id"] in busy or _candidate_blocked(registry, r):
             continue
         await_pdf(pipeline, r["id"], r["dest"] if r["dest"] in ("trial", "library")
                   else trial.settings(pipeline.config)["take_in_to"])

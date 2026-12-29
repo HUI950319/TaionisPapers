@@ -1,0 +1,16 @@
+#matrix-gaps { margin-block:18px; overflow-wrap:anywhere; scroll-margin-top:15px; }
+#matrix-gaps .mg-counts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:10px; margin-block:14px; }
+#matrix-gaps .mg-counts div { background:var(--accent-soft); border-radius:10px; padding:10px 14px; font-size:13px; }
+#matrix-gaps .mg-counts b { display:block; font-size:22px; color:var(--accent); }
+#matrix-gaps .mg-scope { padding:10px 14px; background:var(--toolbar); border-radius:8px; font-size:13px; }
+#matrix-gaps p { margin:7px 0; }
+#matrix-gaps ul { padding-left:20px; font-size:13px; }
+#matrix-gaps :is(article, .mg-review) { padding-block:14px; border-bottom:1px solid var(--line); }
+#matrix-gaps summary { cursor:pointer; font-weight:600; color:var(--accent); }
+#matrix-gaps .mg-links, #matrix-gaps form { display:flex; gap:8px; align-items:center; flex-wrap:wrap; min-width:0; }
+#matrix-gaps .mg-links { margin-top:12px; }
+#matrix-gaps .mg-links form { flex:1 1 320px; }
+#matrix-gaps select { flex:1 1 180px; max-width:480px; min-width:0; }
+#matrix-gaps input { max-width:100%; }
+#mg-explore { scroll-margin-top:18px; }
+#mg-explore h4 { margin-bottom:10px; }

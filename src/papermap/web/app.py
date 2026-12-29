@@ -85,7 +85,8 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
     mobile = MobileLan(config, registry, pipeline)
     @asynccontextmanager
     async def lifespan(app):
-        async with hooks.lifespan(app), mcp_api.lifespan(registry, config.knowledge_dir) as transport:
+        async with (hooks.lifespan(app), mcp_api.lifespan(registry, config.knowledge_dir) as transport,
+                    mcp_api.lifespan(registry, config.knowledge_dir, config) as medical_transport):
             perfmon.start(config.logs_dir)  # what makes the window stutter: see the status page
             loop_probe = asyncio.get_running_loop().create_task(perfmon.loop_probe())
             appupdate.check_in_background(config)
@@ -99,7 +100,7 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
 
                 logging.getLogger(__name__).exception("importing discussion files as jots failed")
             try:
-                yield {"papermap_mcp": transport}
+                yield {"papermap_mcp": transport, "medical_mcp": medical_transport}
             finally:
                 loop_probe.cancel()
                 await run_in_threadpool(mobile.close)
@@ -3464,8 +3465,19 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
 
     from .medical_research_routes import mount_medical_research
     from .medical_brief_routes import mount_medical_brief
+    from .medical_triage_routes import mount_medical_triage
+    from .medical_extract_routes import mount_medical_extract
+    from .medical_manuscript_routes import mount_medical_manuscript
     from .zotero_delivery_routes import mount_zotero_delivery
 
+    def check_medical_desktop(request: Request, body: dict):
+        if request.state.remote or not isinstance(body, dict):
+            raise HTTPException(403)
+        _check_csrf(str(body.get("csrf", "")), csrf_token)
+
+    mount_medical_triage(app, config, registry, pipeline, render, check_medical_desktop)
+    mount_medical_extract(app, config, registry, pipeline, render, check_medical_desktop)
+    mount_medical_manuscript(app, config, registry, pipeline, render, check_medical_desktop)
     mount_medical_research(app, config, registry, pipeline, render, json_body)
     mount_medical_brief(app, config, registry, pipeline, render, json_body)
     mount_zotero_delivery(app, config, registry, pipeline, render, json_body)

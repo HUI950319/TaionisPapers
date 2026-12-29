@@ -12,6 +12,19 @@
       <button type="button" class="secondary" data-ext-action="example" data-example="event-inspector">{{ _("Python 事件查看器") }}</button>
     </div></details>
   </div>
+  <div class="ext-api" id="medical-mcp" data-token-scope="medical">
+    <h2>{{ _("医学只读接口 · Codex") }}</h2>
+    <p class="muted small">{{ _("单独授权本机助手读取医学筛选、人工纳排、提取字段、证据原句和简报。助手可能将所读内容发送给其模型。不能检索外网、评分或修改文库。") }}</p>
+    <div class="row"><button type="button" id="medical-token-create" class="secondary" data-ext-action="token" disabled>{{ _("创建只读令牌") }}</button>
+      <button type="button" id="medical-token-revoke" class="ghost" data-ext-action="revoke" hidden>{{ _("撤销只读令牌") }}</button></div>
+    <div id="medical-secret" hidden><label for="medical-token">{{ _("只读令牌（仅显示这一次）") }}</label>
+      <div class="row"><input id="medical-token" readonly type="text" autocomplete="off" spellcheck="false"><button type="button" class="secondary" data-ext-action="copy">{{ _("复制") }}</button></div></div>
+    <details><summary>{{ _("连接 Codex CLI") }}</summary>
+      <p class="muted small">{{ _("将令牌放入启动 Codex 的环境变量 TAIONIS_MEDICAL_MCP_TOKEN。在终端执行一次下面的命令，再启动新会话。请保持医学版运行，切勿把令牌写入项目或对话。") }}</p>
+      <pre id="medical-client-config" tabindex="0"></pre>
+      <button type="button" class="secondary" data-ext-action="copy-config">{{ _("复制客户端配置") }}</button>
+    </details>
+  </div>
   <div class="ext-api" data-token-scope="mcp">
     <h2>{{ _("通过 MCP 查询文献") }}</h2>
     <p class="muted small">{{ _("授权本机 AI 助手搜索文献、读取论文卡片和研究问题下的证据。摘录带有可定位原文的链接。") }}</p>

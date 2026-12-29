@@ -296,7 +296,8 @@ def restore(config, registry: Registry, name: str, pipeline_lock=None) -> dict[s
                     # A snapshot predating revocation must not re-authorize a client
                     # or change consent to send queries to an alternate service.
                     credentials = {table: registry.conn.execute(f"SELECT id,digest FROM {table}").fetchone()
-                                   for table in ("mcp_read_credentials", "extension_api_credentials")}
+                                   for table in ("mcp_read_credentials", "medical_mcp_credentials",
+                                                 "extension_api_credentials")}
                     automatic = None
                     if registry.conn.execute("SELECT 1 FROM sqlite_master WHERE name='track_state'").fetchone():
                         automatic = registry.conn.execute(

@@ -10,12 +10,15 @@
     scopes[name] = {
       enabled: false, busy: false, token: document.getElementById(name + "-token"),
       secret: document.getElementById(name + "-secret"), create: document.getElementById(name + "-token-create"),
-      revoke: document.getElementById(name + "-token-revoke"), endpoint: name === "mcp" ? "mcp-token" : "token"
+      revoke: document.getElementById(name + "-token-revoke"),
+      endpoint: {extension:"token", mcp:"mcp-token", medical:"medical-mcp-token"}[name]
     };
   }
   let request = 0;
   document.getElementById("extension-api-url").textContent = location.origin + "/api/v1";
   const mcpURL = location.origin + "/mcp";
+  document.getElementById("medical-client-config").textContent =
+    "codex mcp add taionis_medical --url " + mcpURL + " --bearer-token-env-var TAIONIS_MEDICAL_MCP_TOKEN";
   document.getElementById("mcp-api-url").textContent = mcpURL;
   document.getElementById("mcp-client-config").textContent = JSON.stringify({
     mcpServers: { papermap: { type: "http", url: mcpURL, headers: { Authorization: "Bearer ${PAPERMAP_MCP_TOKEN}" } } }
@@ -39,8 +42,8 @@
     list.innerHTML = html;
     const state = list.firstElementChild.dataset;
     for (const [name, scope] of Object.entries(scopes)) {
-      scope.enabled = (name === "mcp" ? state.mcpEnabled : state.apiEnabled) === "yes";
-      scope.create.textContent = scope.enabled ? t("更换令牌…") : (name === "mcp" ? t("创建只读令牌") : t("创建访问令牌"));
+      scope.enabled = state[name === "extension" ? "apiEnabled" : name + "Enabled"] === "yes";
+      scope.create.textContent = scope.enabled ? t("更换令牌…") : (name === "extension" ? t("创建访问令牌") : t("创建只读令牌"));
       scope.create.disabled = scope.busy;
       scope.revoke.hidden = !scope.enabled;
     }
@@ -70,7 +73,7 @@
     try {
       if (action === "refresh") { await refresh(); return; }
       if (action === "copy-config") {
-        const config = document.getElementById("mcp-client-config");
+        const config = document.getElementById(area.dataset.tokenScope + "-client-config");
         try {
           await navigator.clipboard.writeText(config.textContent);
           status.textContent = t("客户端配置已复制。");
@@ -120,7 +123,7 @@
           scope.enabled = action === "token";
           scope.token.value = !panel.hidden ? result.token || "" : "";
           scope.secret.hidden = !scope.token.value;
-          status.textContent = action === "revoke" ? (scope === scopes.mcp ? t("已撤销 MCP 只读访问。") : t("已撤销本地 API 访问。")) : t("请将令牌保存到需要访问 Taionis Papers 的本机工具。");
+          status.textContent = action === "revoke" ? (scope === scopes.extension ? t("已撤销本地 API 访问。") : t("已撤销 MCP 只读访问。")) : t("请将令牌保存到需要访问 Taionis Papers 的本机工具。");
         }
       }
       if (result?.ok) await refresh();

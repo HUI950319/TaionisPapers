@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% from "_showjcr.html" import journal with context %}
+{% block title %}{{ _("科研首页") }} · Taionis Papers{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/medical-today.css?v={{ static_v }}-2">
+<script defer src="/static/medical-today.js?v={{ static_v }}"></script>
+{% endblock %}
+{% block content %}
+<div class="med-today" id="med-today">
+  <header>
+    <div><small>{{ _("每日科研") }} · <time>{{ daily.date }}</time></small><h1>{{ _("科研首页") }}</h1></div>
+    <nav><a href="/tracking">{{ _("新文献") }}</a><a href="/medical-triage">{{ _("文献速筛") }}</a><a href="/medical-brief?period={{ daily.date }}">{{ _("医学日报") }} →</a></nav>
+  </header>
+  <div role="status" aria-live="polite" id="today-status"></div>
+  <div id="today-live" data-token="{{ daily.token }}" data-busy="{{ 1 if daily.running or daily.tracking else 0 }}">
+    <div class="today-kpis">
+      <div><span>{{ _("今日新增") }}</span><b>{{ daily.today }}</b><small>{{ _("按首次发现日期") }}</small></div>
+      <a href="/tracking?status=new&amp;all=1"><span>{{ _("新候选") }}</span><b>{{ daily.total }}</b><small>{{ _("跨订阅去重") }}</small></a>
+      <div><span>{{ _("全部视角已评") }}</span><b>{{ daily.complete }}<small> / {{ daily.total }}</small></b><small>{{ _("按论文计") }}</small></div>
+      <a href="#today-screen" class="{{ 'needs' if daily.missing }}"><span>{{ _("待补评分") }}</span><b>{{ daily.missing }}</b><small>{{ _("按文献与视角计") }}</small></a>
+    </div>
+    <section id="today-screen">
+      <header>
+        <h2>{{ _("筛选进度") }}</h2>
+        <span class="spacer">{{ _("有效评分") }} {{ daily.scored }} / {{ daily.total * (daily.lenses|length) }}</span>
+        {% if daily.planned and daily.enabled %}
+        <button type="button" data-resume="0" data-count="{{ daily.planned }}" {% if daily.remaining == 0 or daily.tracking or daily.running %}disabled{% endif %}>{{ _("补齐缺分") }} · {{ daily.planned }}</button>
+        {% endif %}
+      </header>
+      <p class="today-explain">{{ _("仅统计“新的”候选。补评跳过已有评分和人工复核，保留原检索进度。") }}</p>
+      {% for l in daily.lenses %}
+      <article class="today-lens">
+        <div>
+          <div class="today-line"><a class="today-name" href="/tracking?lens={{ l.id }}">{{ l.name }}</a><b>{{ l.scored }} / {{ daily.total }}</b></div>
+          <progress aria-label="{{ l.name }}" max="{{ daily.total or 1 }}" value="{{ l.scored }}"></progress>
+          <div class="today-line today-meta">
+            <a href="/tracking/medical?lens={{ l.id }}&amp;tab=unscored">{{ _("未打分") }} {{ l.missing-l.failed }}</a>
+            <a class="{{ 'needs' if l.failed }}" href="/tracking/medical?lens={{ l.id }}&amp;tab=failed">{{ _("打分失败") }} {{ l.failed }}</a>
+            <a href="/tracking?lens={{ l.id }}&amp;focus=1">{{ _("高分候选") }} {{ l.high }}</a>
+            <a href="/tracking/medical?lens={{ l.id }}&amp;tab=all&amp;min=6&amp;credibility=missing">{{ _("高分可补依据") }} {{ l.fill }}</a>
+            {% if l.manual %}<span>{{ _("已人工复核") }} {{ l.manual }}</span>{% endif %}
+          </div>
+        </div>
+        <div class="today-run">
+        {% if l.phase == 'running' %}
+          <strong>{{ _("补依据中") if l.filling else _("正在打分") }} · {{ l.done }} / {{ l.target }}</strong>
+          <button class="secondary" data-pause="{{ l.id }}" {% if l.stopping %}disabled{% endif %}>{{ _("正在停止") if l.stopping else _("暂停") }}</button>
+        {% elif l.missing %}
+          {% if l.phase in ('waiting','queued') and daily.auto and daily.enabled and daily.next %}
+            <strong>{{ _("预计重试") if l.phase == 'waiting' else _("排队中") }} {{ l.retry }}</strong><button class="secondary" data-pause="{{ l.id }}">{{ _("暂停") }}</button>
+          {% else %}
+            <strong class="needs">{{ {"paused": _("已暂停"), "limited": _("已达上限"), "failed": _("中断待处理"), "interrupted": _("待恢复")}.get(l.phase, _("待补评分")) }} · {{ l.missing }}</strong>
+            <button class="secondary" data-resume="{{ l.id }}" data-count="{{ l.missing }}" {% if not daily.enabled or daily.remaining == 0 or daily.tracking %}disabled{% endif %}>{{ _("仅补缺分") }}</button>
+          {% endif %}
+        {% else %}<strong>{{ _("暂无待办") if not daily.total or l.manual else _("已完成") }} ✓</strong>{% endif %}
+        </div>
+      </article>
+      {% else %}<p><a href="/tracking#tr-scoring">{{ _("请先在新文献设置筛选视角。") }}</a></p>{% endfor %}
+      <div class="today-line today-meta today-budget">
+        <span>{{ _("今日复筛已用") }} {{ daily.usage.used }} / {{ daily.usage.limit if daily.usage.limit is not none else _("不限") }}</span>
+        <span>{{ _("失败请求也计入额度") }}</span>
+        {% if not daily.enabled %}<strong>{{ _("AI 筛选已关闭") }}</strong>{% elif not daily.auto %}<strong>{{ _("自动评分已关闭") }}</strong>{% endif %}
+        <a href="/tracking#tr-control">{{ _("追踪控制中心") }} →</a>
+      </div>
+    </section>
+    <div class="today-columns">
+      <section>
+        <header><h2>{{ _("今日优先阅读") }}</h2><a href="/tracking?focus=1">{{ _("AI 精选") }} →</a></header>
+        {% for p in picks %}
+        <article class="today-pick">
+          <div class="today-line"><strong>{{ p.name }} · {{ "%g"|format(p.score) }}</strong>{{ journal(p) }}</div>
+          <a href="/tracking?candidate={{ p.id }}#cand-{{ p.id }}">{{ p.title_tr or p.title }}</a>
+          <small>{{ p.reason }}</small>
+        </article>
+        {% else %}<p>{{ _("今日暂无达到 6 分的新候选。") }}</p>{% endfor %}
+      </section>
+      <aside>
+        <section>
+          <header><h2>{{ _("文献追踪") }}</h2><a href="/tracking#tr-watches">{{ _("订阅") }} · {{ daily.watches }}</a></header>
+          {% if daily.tracking %}<p><strong>{{ _("检查中…") }} {{ daily.progress.get("done",0) }} / {{ daily.progress.get("total","—") }}</strong></p>{% endif %}
+          <dl>
+          <dt>{{ _("上次检查") }}</dt><dd>{{ daily.last or "—" }}</dd>
+          <dt>{{ _("下次检查") }}</dt><dd>{{ daily.next or _("已关闭") }}</dd>
+          <dt>{{ _("来源记录") }}</dt><dd>{{ daily.sources }}</dd>
+          <dt>{{ _("失败的来源") }}</dt><dd class="{{ 'needs' if daily.errors }}">{{ daily.errors }}</dd>
+          <dt>{{ _("待首次检查") }}</dt><dd>{{ daily.untried }}</dd>
+          <dt>{{ _("PubMed 待取完") }}</dt><dd>{{ daily.partial }}</dd>
+          </dl>
+        </section>
+        <section class="today-links">
+          <h2>{{ _("继续研究") }}</h2>
+          <a href="/medical-triage?source=library&amp;view=table">{{ _("文献库表格") }} →</a>
+          <a href="/tracking/medical">{{ _("医学筛选复核") }} →</a>
+          <a href="/medical-research">{{ _("专题调研") }} →</a>
+          <a href="/medical-extract">{{ _("数据提取") }} →</a>
+          <a href="/medical-manuscript">{{ _("医学写作") }} →</a>
+          <a href="/settings?section=extensions#medical-mcp">{{ _("连接 Codex") }} →</a>
+          <a href="/?c=trial">{{ _("试读区") }} →</a>
+          <a href="/gallery">{{ _("图表库") }} →</a>
+          <a href="/projects">{{ _("研究项目") }} →</a>
+        </section>
+      </aside>
+    </div>
+  </div>
+</div>
+{% endblock %}

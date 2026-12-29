@@ -56,11 +56,22 @@ const state = () => [...Object.values(counts).map(x => Number(x.textContent)), +
   }
   assert.equal(notices.length, 2);
   assert.deepEqual(refreshes, []);
+  const check = click(0);
+  requests.at(-1).reply({ok:true,pending:true,checking:true}); await new Promise(r=>setImmediate(r));
+  assert.deepEqual(state(), [30,2,4,0,25]);
+  assert.ok(controls.every(b => b.disabled));
+  timers.pop().fn(); await new Promise(r=>setImmediate(r));
+  requests.at(-1).reply({ok:false,manual:true,message:"Check PDF"});
+  await check;
+  assert.equal(notices.at(-1),"Check PDF");
+  assert.ok(controls.every(b => !b.disabled));
+  assert.deepEqual(state(), [30,2,4,0,25]);
+  assert.deepEqual(refreshes.splice(0), ["pm-activity"]);
   const retry = click(0);
   requests.at(-1).reply({ok:true,pending:true}); await new Promise(r=>setImmediate(r));
   assert.deepEqual(state(), [29,3,4,0,24]);
   click(1);
-  assert.equal(requests.length, 3); // also ignore clicks during the collapse animation
+  assert.equal(requests.length, 5); // also ignore clicks during the collapse animation
   assert.deepEqual(refreshes, ["pm-activity"]);
   timers.find(x=>x.delay===320).fn();
   assert.ok(card.removed);

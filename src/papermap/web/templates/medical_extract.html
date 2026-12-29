@@ -1,0 +1,171 @@
+{% extends "base.html" %}
+{% block title %}{{ _("医学字段核对表") }} · Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-extract.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+{% set tpl = view.template %}
+{% set ids = view.papers|map(attribute='id')|join(',') %}
+<div id="medical-extract" data-template="{{ tpl.id }}" data-version="{{ tpl.version }}"
+     data-model="{{ model }}" data-max-papers="{{ max_papers }}" data-max-fields="{{ max_fields }}">
+  <header class="row">
+    <h2 class="grow">{{ _("医学字段核对表") }}</h2>
+    {% if ids %}
+      <a class="ghost-btn" href="/medical-results?ids={{ ids }}">{{ _("医学结果对比") }}</a>
+      <a class="ghost-btn" href="/medical-extract.csv?ids={{ ids }}&amp;template={{ tpl.id }}" download>{{ _("导出 CSV") }}</a>
+    {% endif %}
+  </header>
+  <p class="muted">{{ _("每篇每个字段只记一个取值。多个队列、时间点或模型请分行记录在「医学结果对比」。") }}</p>
+  <section class="me-panel">
+    <div class="row me-config">
+      <label class="grow">{{ _("字段模板") }}
+        <select id="me-template">
+          {% for item in templates %}
+            <option value="{{ item.id }}" {% if item.id == tpl.id %}selected{% endif %}>{{ item.name }} · v{{ item.version }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="secondary" data-template-edit>{{ _("编辑模板") }} · {{ tpl.fields|length }}</button>
+      <button class="secondary" data-template-new>{{ _("新建模板") }}</button>
+    </div>
+    <details id="me-picker" {% if not ids %}open{% endif %}>
+      <summary>{{ _("选择论文") }} · <b id="me-picked">{{ view.papers|length }}</b> / {{ max_papers }}</summary>
+      <div class="row">
+        <input id="me-search" type="search" maxlength="200" class="grow" placeholder="{{ _('按标题、DOI 或库内编号查找') }}" aria-label="{{ _('选择论文') }}">
+        <button class="secondary" data-prev>{{ _("上一页") }}</button>
+        <button class="secondary" data-next>{{ _("下一页") }}</button>
+      </div>
+      <div id="me-options" role="group" aria-label="{{ _('选择论文') }}"></div>
+      <div class="row">
+        <button class="secondary" data-select-page>{{ _("全选本页") }}</button>
+        <button class="ghost-btn" data-clear>{{ _("清空选择") }}</button>
+        <span class="grow muted" id="me-picker-msg" role="status"></span>
+        <button data-apply>{{ _("打开核对表") }}</button>
+      </div>
+    </details>
+  </section>
+  {% if ids %}
+  <section class="me-panel">
+    <div class="row">
+      <label class="grow">{{ _("提取来源") }}
+        <select id="me-source">
+          <option value="auto">{{ _("优先 PDF，缺少 PDF 时用摘要") }}</option>
+          <option value="pdf">{{ _("仅 PDF 全文") }}</option>
+          <option value="abstract">{{ _("仅摘要") }}</option>
+        </select>
+      </label>
+      <span class="muted small">{{ model }}</span>
+      <button data-extract>{{ _("只补空项") }}</button>
+      <button data-stop class="secondary" hidden>{{ _("完成本篇后停止") }}</button>
+    </div>
+    <p class="small muted">{{ _("只发送选定来源的可提取文字和空项定义。模型取值须逐项核对，原句匹配不代表结论成立。") }}</p>
+    <div role="status" id="me-status"></div>
+  </section>
+  <div id="me-sheet">
+    <nav class="row me-filters" aria-label="{{ _('核对状态') }}">
+      <button class="ghost-btn" data-filter="" aria-pressed="true">{{ _("全部") }} · {{ view.counts.values()|sum }}</button>
+      {% for key, label in states.items() %}
+        <button class="ghost-btn" data-filter="{{ key }}" aria-pressed="false">{{ label }} · {{ view.counts[key] }}</button>
+      {% endfor %}
+    </nav>
+    {% for paper in view.papers %}
+    <details class="me-paper me-panel" data-pid="{{ paper.id }}" data-pdf="{{ paper.pdf_revision }}"
+             data-abstract="{{ paper.abstract_revision }}" {% if loop.first %}open{% endif %}>
+      <summary><b>{{ loop.index }}.</b> {{ paper.title or paper.doi or paper.id }}
+        <span class="me-tag">{{ _("已确认") }} {{ paper.cells|selectattr("state","equalto","confirmed")|list|length }}/{{ paper.cells|length }}</span>
+      </summary>
+      <div class="me-meta row">
+        <a href="/?id={{ paper.id }}" target="_blank" rel="noopener">#{{ paper.id }} ↗</a>
+        {% if paper.pmid %}<span>PMID {{ paper.pmid }}</span>{% endif %}
+        {% if paper.doi %}<span>DOI {{ paper.doi }}</span>{% endif %}
+        {% if paper.pdf_revision %}<a href="/reader/{{ paper.id }}" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>{% endif %}
+        {% if not paper.pdf_revision and not paper.abstract_revision %}<span class="me-warning">{{ _("缺少摘要和 PDF。") }}</span>{% endif %}
+      </div>
+      {% if paper.abstract_revision %}<details class="me-abstract"><summary>{{ _("摘要") }}</summary><p>{{ paper.abstract }}</p></details>{% endif %}
+      <div class="me-line me-head"><span>{{ _("字段") }}</span><span>{{ _("取值") }}</span><span>{{ _("来源与原句") }}</span><span>{{ _("核对状态") }}</span></div>
+      {% for cell in paper.cells %}
+      {% set f = tpl.fields[loop.index0] %}
+      <div class="me-line me-cell" data-state="{{ cell.state }}" data-field="{{ f.id }}" data-version="{{ cell.version }}"
+           data-source="{{ cell.source }}" data-page="{{ cell.page or '' }}">
+        <div><b class="me-field">{{ f.name }}</b>
+          <div class="small muted">{{ [f.definition,f.timepoint,f.unit]|select|join(' · ') }}</div>
+        </div>
+        <div><strong class="me-value">{{ cell.value }}</strong>
+          {% if cell.version %}
+          <div class="muted small">{{ cell.assisted_by or _("人工核对") }} · v{{ cell.template_version }}</div>
+          {% else %}—{% endif %}
+        </div>
+        <div>
+          {% if cell.version %}
+          <div class="small me-source">
+            {% if cell.source == "pdf" and not cell.source_changed %}
+              <a href="/reader/{{ paper.id }}?page={{ cell.page }}" target="_blank" rel="noopener">PDF {{ cell.page }} ↗</a>
+            {% elif cell.source == "pdf" %}PDF {{ cell.page }}{% else %}{{ _("摘要") }}{% endif %}
+            <span class="me-exhibit">{{ cell.exhibit }}</span>
+            <code title="{{ cell.revision }}">{{ cell.revision[:10] }}</code>
+          </div>
+          <blockquote>{{ cell.quote }}</blockquote>
+          {% if cell.source_changed %}<div class="me-warning">{{ _("原文已变更或缺失") }}</div>{% endif %}
+          {% if cell.field_changed %}<div class="me-warning">{{ _("字段定义已变更") }} · {{ [cell.field.name,cell.field.definition,cell.field.timepoint,cell.field.unit]|select|join(' · ') }}</div>{% endif %}
+          {% else %}<span class="muted">—</span>{% endif %}
+        </div>
+        <div class="me-action">
+          <span>{{ states[cell.state] }}</span>
+          <button class="secondary" data-review {% if not paper.pdf_revision and not paper.abstract_revision and not cell.version %}disabled{% endif %}>
+            {{ _("核对 / 修订") if cell.version else _("手动录入") }}
+          </button>
+        </div>
+      </div>
+      {% endfor %}
+    </details>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <dialog id="me-fields">
+    <form>
+      <header class="row"><h3 class="grow">{{ _("字段模板") }}</h3><button type="button" class="ghost-btn" data-close>{{ _("取消") }}</button></header>
+      <label>{{ _("模板名称") }}<input type="text" name="title" maxlength="80" required></label>
+      <p class="muted small">{{ _("修改定义只标记受影响的取值。另存为新模板可保留原模板和核对记录。") }}</p>
+      <div id="me-definitions"></div>
+      <footer class="row">
+        <button type="button" class="secondary" data-add>{{ _("添加字段") }}</button>
+        <span class="grow me-warning" role="status"></span>
+        <button type="button" class="secondary" data-copy>{{ _("另存为新模板") }}</button>
+        <button type="submit">{{ _("保存模板") }}</button>
+      </footer>
+    </form>
+    <template id="me-field">
+      <div class="me-definition">
+        <label>{{ _("字段名") }}<input type="text" name="name" maxlength="80" required></label>
+        <label>{{ _("定义") }}<input type="text" name="definition" maxlength="300"></label>
+        <label>{{ _("时间点") }}<input type="text" name="timepoint" maxlength="80"></label>
+        <label>{{ _("单位") }}<input type="text" name="unit" maxlength="40"></label>
+        <button type="button" class="ghost-btn" aria-label="{{ _('删除') }}">×</button>
+      </div>
+    </template>
+    <script type="application/json" id="me-template-data">{{ tpl|tojson }}</script>
+  </dialog>
+
+  <dialog id="me-editor">
+    <form>
+      <header class="row"><h3 class="grow"></h3><button type="button" class="ghost-btn" data-close>{{ _("取消") }}</button></header>
+      <p id="me-explanation" class="muted"></p>
+      <div class="row">
+        <label class="grow">{{ _("来源") }}<select name="source"><option value="pdf">PDF</option><option value="abstract">{{ _("摘要") }}</option></select></label>
+        <label>{{ _("PDF 页码") }}<input type="number" name="page" min="1" max="100000" step="1"></label>
+        <a id="me-page" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>
+      </div>
+      <p class="me-context"></p>
+      <label>{{ _("取值") }}<input type="text" name="value" maxlength="500" required></label>
+      <label>{{ _("图表编号") }}<input type="text" name="exhibit" maxlength="80" placeholder="Table 2 / Fig. 3"></label>
+      <label>{{ _("原句") }}<textarea name="quote" minlength="8" maxlength="3000" rows="4" required></textarea></label>
+      <p class="muted small">{{ _("取值和图表编号须出现在同一段连续原文中，原文至少 8 个字符。") }}</p>
+      <details id="me-history"><summary>{{ _("修订记录") }}</summary><div></div></details>
+      <footer class="row">
+        <span class="grow me-warning" role="status"></span>
+        <button type="submit">{{ _("确认取值并保留历史") }}</button>
+      </footer>
+    </form>
+  </dialog>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-extract.js?v={{ static_v }}"></script>{% endblock %}

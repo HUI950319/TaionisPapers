@@ -35,18 +35,24 @@
   dialog.addEventListener("cancel", e => { if (saving) e.preventDefault(); });
 
   async function extract(paper, button) {
-    const prompt = t("将把本篇 PDF 的可提取文字发送到已配置的模型，可能产生费用。候选结果只在本页预览，保存前请逐条核对。继续吗？");
+    const field = paper.querySelector(".med-page-limit");
+    if (!field.reportValidity()) return;
+    const page = field.value === "" ? null : field.valueAsNumber;
+    const prompt = page
+      ? "PDF " + page + " · " + t("仅发送指定页的可提取文字给已配置的模型，可能产生费用。候选仅供预览。继续吗？")
+      : t("将把本篇 PDF 的可提取文字发送到已配置的模型，可能产生费用。候选结果只在本页预览，保存前请逐条核对。继续吗？");
     if (!(await pmConfirm(prompt))) return;
     const output = paper.querySelector(".med-preview");
-    button.disabled = true;
+    field.disabled = button.disabled = true;
     output.textContent = t("正在提取候选结果…");
     try {
-      const result = await pmApi("/api/medical-results/" + paper.dataset.pid + "/extract", {revision:paper.dataset.revision});
+      const result = await pmApi("/api/medical-results/" + paper.dataset.pid + "/extract", {revision:paper.dataset.revision, page});
       if (!result.ok) {
         output.textContent = result.message || t("操作失败");
         return;
       }
       const info = [result.assisted_by];
+      if (result.page) info.push("PDF " + result.page);
       if (result.cost) info.push("$" + result.cost.toFixed(4));
       if (result.skipped) info.push(t("已跳过无效或重复结果") + " " + result.skipped);
       if (result.partial) info.push(t("已达到模型输入上限，仅处理了部分原文。"));
@@ -58,8 +64,11 @@
         const box = document.createElement("div"), label = document.createElement("span");
         box.className = "row";
         label.className = "grow";
-        label.textContent = ["PDF " + row.page, row.endpoint, row.cohort, row.exposure, row.model,
-          row.subgroup, row.effect, row.ci95].filter(Boolean).join(" · ");
+        label.textContent = ["PDF " + row.page, row.exhibit, row.endpoint, row.outcome_code, row.cohort,
+          row.exposure, row.model, row.subgroup, row.effect, row.ci95,
+          row.effect_p && t("主效应 P 值") + " " + row.effect_p,
+          row.subgroup_p && t("亚组内 P 值") + " " + row.subgroup_p,
+          row.interaction_p && t("正式交互检验 P 值") + " " + row.interaction_p].filter(Boolean).join(" · ");
         const review = document.createElement("button");
         review.type = "button";
         review.className = "secondary";
@@ -71,7 +80,7 @@
     } catch {
       output.textContent = t("操作失败");
     } finally {
-      button.disabled = false;
+      field.disabled = button.disabled = false;
     }
   }
 
@@ -159,13 +168,14 @@
     }
   });
 
-  root.querySelector("#med-csv").addEventListener("click", async e => {
+  root.addEventListener("click", async e => {
+    const link = e.target.closest("#med-csv, #med-pairs-csv");
     const api = window.pywebview?.api;
-    if (!api?.save_text) return;
+    if (!link || !api?.save_text) return;
     e.preventDefault();
-    const response = await fetch(e.currentTarget.href);
+    const response = await fetch(link.href, {cache:"no-store"});
     if (!response.ok) return pmToast(t("操作失败"));
-    const path = await api.save_text("medical-results.csv", "\uFEFF" + await response.text());
+    const path = await api.save_text(link.download, "\uFEFF" + await response.text());
     if (path) pmToast(t("已保存到 ") + path);
   });
 })();

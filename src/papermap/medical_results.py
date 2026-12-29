@@ -21,14 +21,24 @@ FIELDS = {
     "modifier": L("效应修饰因素"), "subgroup": L("亚组"),
     "subgroup_p": L("亚组内 P 值"), "interaction_p": L("正式交互检验 P 值"),
 }
-COHORT_FIELDS = {
+_STUDY_FIELDS = {
     "registry_release": L("登记库版本 / 发布批次"), "registry_coverage": L("登记地区及覆盖范围"),
     "cancer_site": L("肿瘤部位"), "histology": L("组织学类型 / 编码"),
     "stage": L("分期及版本"), "eligibility": L("纳入和排除标准"), "time_zero": L("随访起点"),
     "effect_scale": L("交互检验尺度"), "interaction_test": L("交互检验方法"),
     "confounding": L("混杂控制及剩余混杂"),
 }
-EXTRA_FIELDS = (*COHORT_FIELDS, "methods_page", "methods_quote")
+SEER_FIELDS = {
+    "site_code": L("ICD-O-3 部位编码"), "morphology_code": L("ICD-O-3 形态学编码"),
+    "behavior_code": L("ICD-O-3 行为编码"), "surgery": L("手术方式 / 编码"),
+    "radiotherapy": L("放疗方式 / 编码"), "chemotherapy": L("化疗方案 / 编码"),
+    "treatment_combination": L("联合治疗及顺序"), "outcome_code": L("结局代码"),
+    "effect_measure": L("效应量类型"), "effect_p": L("主效应 P 值"), "exhibit": L("图表编号"),
+}
+CODE_FIELDS = ("site_code", "morphology_code", "behavior_code", "outcome_code")
+COHORT_FIELDS = {**_STUDY_FIELDS, **SEER_FIELDS}
+# Retain the original order for review snapshots and old exports.
+EXTRA_FIELDS = (*_STUDY_FIELDS, "methods_page", "methods_quote", *SEER_FIELDS)
 STATES = {"pending": L("待核对"), "confirmed": L("已确认"), "stale": L("原文已变更或缺失")}
 MAX_ROWS = 20
 
@@ -51,6 +61,14 @@ Each row must include:
   Never infer interaction scale from a model or assume no residual confounding.
 - When available, support cohort details with a second verbatim passage in methods_quote, using the same
   rules as quote, and its 1-based integer methods_page. Leave both empty if unavailable.
+- Copy exact strings from quote or methods_quote for ICD-O-3 site_code, morphology_code and behavior_code
+  (keep the slash, e.g. /3), surgery, radiotherapy, chemotherapy and treatment_combination. Keep negatives,
+  unknown categories and sequence intact. Do not derive codes from names or combinations from separate arms.
+- outcome_code is a reported endpoint abbreviation such as OS, CSS, DSS, DFS, PFS, LNM or DM. Do not map
+  synonyms, derive abbreviations, or merge outcomes. Copy effect_measure (e.g. HR, OR, RR) and exhibit
+  (the exact figure or table identifier) from quote. Leave all unreported fields empty.
+- effect_p is the P value for this overall effect only. Leave it empty on subgroup rows. Do not substitute
+  a trend, heterogeneity, interaction or subgroup P. Do not include individual patient information.
 Copy effect and interval from the quote. For P fields copy the exact value including any inequality. Only
 use interaction_p when the quote explicitly labels that value as a formal interaction test. Never substitute
 a subgroup P, trend P, unequal subgroup significance, or heterogeneity. Use subgroup_p only for a test within
@@ -103,37 +121,143 @@ def _page_text(path, limit, page=None):
                 text = _clean(doc[i - 1].get_text())
                 if not text:
                     continue
-                if page:
+                if page and not limit:  # Saving an excerpt checks the entire original page.
                     return {page: text}, False
                 limit -= len(f"[PDF page {i}]\n\n\n")
                 if limit > 0:
                     pages[i] = text[:limit]
                 limit -= len(text)
                 if limit <= 0:
-                    return pages, limit < 0 or i < total
+                    return pages, limit < 0 or (page is None and i < total)
     except (RuntimeError, OSError, pymupdf.FileDataError):
         raise ValueError("无法读取这篇论文的 PDF。") from None
     return pages, False
 
 
-# An interaction label and its value must be adjacent. Vague or distant labels stay blank for review.
-_P = r"(?P<value>[<>=≤≥]?\s*(?:0?\.\d+|[01](?:\.0+)?)(?:[eE][+-]?\d+)?)(?!\d|\.\d)"
-_INTERACTION = re.compile(
-    r"(?:\bp\s*(?:value\s*)?(?:for\s*)?interaction\b|\binteraction\s+p(?:[- ]?value)?\b|"
-    r"交互(?:作用|项|效应)?(?:检验)?\s*[Pp]\s*值?)\s*[:：]?\s*" + _P, re.I)
+# Capture the entire printed P, including an exponent. Never fall back to a bare mantissa.
+_P = (r"(?:\s*[:：])?\s*(?P<value>(?:(?:<=|>=|[<>=≤≥])\s*)?"
+      r"(?:(?:\d(?:\.\d+)?|\.\d+)\s*(?:e|[×x]\s*10\^?)\s*[-−]\d+|0?\.\d+|[01](?:\.0+)?))"
+      r"(?![\w%]|\.\d|\s*(?:[×*^⁻+−–-]|x\s*10|e\b))")
+_P_LABEL = r"\bp(?:[-‐‑–—\s]?value)?"
+_INTERACTION_LABEL = re.compile(
+    rf"(?:{_P_LABEL}(?:\s*for\s*|[-‐‑–—_\s]*)interaction\b|\binteraction\s+{_P_LABEL}\b|"
+    r"交互(?:作用|项|效应)?(?:检验)?\s*p\s*值?)", re.I)
+_INTERACTION = re.compile(_INTERACTION_LABEL.pattern + _P, re.I)
+_INTERACTION_PAIR = re.compile(
+    r"\b(?:\w+(?:\s+(?:by|x)\s+|[-‐‑–—]by[-‐‑–—]|\s*×\s*)\w+(?:\s+\w+){0,2}\s+interactions?|"
+    r"interactions?\s+between\s+\w+(?:\s+\w+){0,2}\s+and\s+\w+(?:\s+\w+){0,2}|"
+    r"interactions?\s+(?:by|with)\s+\w+|(?:age|sex|gender|race|stage)\s+interactions?)\b", re.I)
+_INTERACTION_MENTION = re.compile(
+    rf"{_INTERACTION_LABEL.pattern}|{_INTERACTION_PAIR.pattern}|"
+    r"\b(?:p(?:[-‐‑–—\s]?values?)?\s+for\s+interactions?|interaction\s+(?:terms?|tests?|testing|effects?|analys[ie]s)|"
+    r"test(?:s|ed|ing)?\s+(?:for\s+)?interactions?|effect\s+modification|significant\s+interactions?|"
+    r"interactions?\s+(?:(?:was|were|is|are)\s+)?(?:not\s+)?(?:statistically\s+)?(?:non[- ]?)?significant)\b|"
+    r"交互(?:作用|项|效应|检验)", re.I)
+_BIOLOGY = r"\b(?:molecular|immune|cells?|(?:inter)?cellular|proteins?|ligands?|receptors?|stromal?|drug[-‐‑–— ]drug)\b"
+_BIOLOGICAL = re.compile(
+    rf"{_BIOLOGY}\s+interactions?\b|\binteractions?\s+(?:between|among|with|of)\s+.{{0,45}}?{_BIOLOGY}|"
+    r"(?:分子|免疫|细胞|蛋白|配体|受体).{0,8}交互", re.I)
+_MEASURE = re.compile(r"\b(?:a?HR|sHR|a?OR|RR|RD|IRR|SMD|MD|beta)\b")
 
 
 def _p_value(text):
     return re.sub(r"\s+", "", text).lstrip("=")
 
 
-def interaction_values(quote):
-    return {_p_value(m["value"]) for m in _INTERACTION.finditer(quote)}
+def _statistical_matches(pattern, text):
+    for match in pattern.finditer(text):
+        # A separate sentence about immune cells must not mask an actual statistical test.
+        before = re.split(r"[.,;。；，]", text[max(0, match.start() - 50):match.start()])[-1]
+        after = re.split(r"[.,;。；，]", text[match.end():match.end() + 50], 1)[0]
+        if not _BIOLOGICAL.search(before + match.group() + after):
+            yield match
+
+
+def interaction_mention(quote):
+    return next(_statistical_matches(_INTERACTION_MENTION, quote), None)
+
+
+def _ambiguous_p(match):
+    before = match.string[max(0, match.start() - 80):match.start()]
+    after = match.string[match.end():match.end() + 80]
+    return (re.search(r"(?:\b(?:threshold|cut[- ]?off|significance level|defined as|considered|criterion)\b|阈值|界值)"
+                      r"[^.;。；]*$", before, re.I) or
+            re.match(r"\s*(?:[,;、，]|\band\b|\bor\b)\s*[<>=≤≥]?\s*(?:\.\d|[01]\b)|"
+                     r"[\s),，）]*(?:(?:was|were|is|are|would be)\s+)?"
+                     r"(?:considered|defined|deemed|taken as|used as|set as|regarded as|"
+                     r"indicat(?:ed|es?) (?:statistical )?significance|视为|认为|定义为)", after, re.I))
+
+
+def interaction_match(quote, modifier=""):
+    """Only a unique, explicitly labelled result can support a formal test."""
+    labels = _statistical_matches(_INTERACTION_LABEL, quote)
+    label = next(labels, None)
+    if not label or next(labels, None):
+        return None
+    match = _INTERACTION.match(quote, label.start())
+    if not match or _ambiguous_p(match):
+        return None
+    # Standalone table labels have no pair. If a pair is explicit, a covariate elsewhere cannot qualify it.
+    pairs = list(_statistical_matches(_INTERACTION_PAIR, quote))
+    if len(pairs) > 1 or (pairs and modifier and not _literal("modifier", modifier.casefold(), pairs[0][0].casefold())):
+        return None
+    return match
+
+
+def interaction_values(quote, modifier=""):
+    match = interaction_match(quote, modifier)
+    return (_p_value(match["value"]),) if match else ()
 
 
 def _numbers(text):
     # Keep a leading minus sign, but treat a hyphen between two numbers as a range separator.
     return re.findall(r"(?<![\d.])[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?!\d|\.\d)", text)
+
+
+def _literal(key, value, text):
+    # Compare whole tokens. C73 does not support C73.9, and Table 3 is not a behavior code.
+    if not value:
+        return False
+    pattern = r"(?<![A-Za-z0-9])" + re.escape(value) + r"(?![A-Za-z0-9]|\.\d)"
+    if key == "behavior_code":
+        pattern = (r"(?:\b\d{4}\s*|(?<!\w))" if value.startswith("/") else
+                   r"(?:/|(?i:behaviou?r(?: code)?|行为编码)\s*[:=]?\s*)") + re.escape(value) + r"(?!\d)"
+    for match in re.finditer(pattern, text):
+        if key in ("surgery", "radiotherapy", "chemotherapy", "treatment_combination") and re.search(
+                r"(?:\b(?:no|not|without|unknown|no/unknown|non)[ -]+|未接受|未行|没有|无)$",
+                text[:match.start()], re.I):
+            continue
+        return True
+    return False
+
+
+def _source(row, key):
+    value = row.get(key)
+    if not value:
+        return ""
+    for field in ("quote", "methods_quote"):
+        if _literal(key, value, row.get(field, "")):
+            return field
+    return "manual"
+
+
+def _ground_p(row):
+    quote = row["quote"]
+    values = interaction_values(quote, row.get("modifier", ""))
+    if len(values) != 1 or _p_value(row["interaction_p"]) not in values:
+        row["interaction_p"] = ""
+    # Require one unambiguous remaining test. A named stratum cannot supply a main-effect P.
+    text = _INTERACTION.sub("", quote)
+    matches = list(re.finditer(_P_LABEL + _P, text, re.I))
+    value = ""
+    if len(matches) == 1 and not _ambiguous_p(matches[0]) and not re.search(
+            r"\b(?:trend|heterogeneity|interactions?|effect\s+modification)\b|趋势|异质性|交互", text, re.I):
+        value = _p_value(matches[0]["value"])
+    if not _literal("subgroup", row["subgroup"].casefold(), text.casefold()) or _p_value(row["subgroup_p"]) != value:
+        row["subgroup_p"] = ""
+    if row.get("effect_p") and (row["subgroup"] or _p_value(row["effect_p"]) != value or re.search(
+            r"\b(?:among|within|subgroups?|strat(?:um|a|ified)|in (?:men|women))\b|亚组|分层", text, re.I)):
+        row["effect_p"] = ""
 
 
 def _ground_candidate(row):
@@ -146,16 +270,24 @@ def _ground_candidate(row):
             row[key] = ""
     if not re.search(r"95\s*[%％]", quote):
         row["ci95"] = ""
-    if _p_value(row["interaction_p"]) not in interaction_values(quote):
-        row["interaction_p"] = ""
-    subgroup = _INTERACTION.sub("", quote)
-    if not row["subgroup"] or _p_value(row["subgroup_p"]) not in {
-            _p_value(m["value"]) for m in re.finditer(r"\bp(?:[- ]?value)?\s*[:：]?\s*" + _P, subgroup, re.I)}:
-        row["subgroup_p"] = ""
+    if not set(_MEASURE.findall(row["effect"])).issubset(_MEASURE.findall(quote)):
+        row["effect"] = ""
+    _ground_p(row)
+    # A literal page, table or diagnosis year must not become an ICD-O code.
+    patterns = {"site_code": r"C\d{2}", "morphology_code": r"(?<!\d)[89]\d{3}(?!\d)",
+                "exhibit": r"(?:\b(?:fig(?:ure)?|table|tab)\b|图|表).*\d"}
+    for key in SEER_FIELDS:
+        if key != "effect_p" and row.get(key):
+            source = _source(row, key)
+            if (source == "manual" or (key in ("exhibit", "effect_measure") and source != "quote")
+                    or (key in patterns and not re.search(patterns[key], row[key], re.I))):
+                row[key] = ""
 
 
-def extract(llm, pid, path, limit, check_revision):
-    pages, partial = _page_text(path, limit)
+def extract(llm, pid, path, limit, check_revision, *, reserve=None, page=None):
+    if page is not None and (type(page) is not int or not 1 <= page <= 100000):
+        raise ValueError("PDF 页码无效。")
+    pages, partial = _page_text(path, max(1, limit), page)
     if not pages:
         raise ValueError("PDF 没有可提取的文字。")
     check_revision()
@@ -164,6 +296,8 @@ def extract(llm, pid, path, limit, check_revision):
         return [] if isinstance(data.get("rows"), list) else ["rows must be an array"]
 
     text = "\n\n".join(f"[PDF page {n}]\n{s}" for n, s in pages.items())
+    if reserve:
+        reserve()
     res = llm.chat_json(PROMPT, text, validate, "medical_results", paper_id=pid, max_tokens=6144)
     check_revision()
     rows = []
@@ -177,9 +311,9 @@ def extract(llm, pid, path, limit, check_revision):
         if row.get("methods_page") and row["methods_quote"] not in pages.get(row["methods_page"], ""):
             continue
         _ground_candidate(row)
-        if any(row[k] for k in ("effect", "ci95", "interaction_p", "subgroup_p")) and row not in rows:
+        if any(row.get(k) for k in ("effect", "ci95", "interaction_p", "subgroup_p", "effect_p")) and row not in rows:
             rows.append(row)
-    return {"rows": rows, "assisted_by": res.model, "cost": res.cost_usd, "partial": partial,
+    return {"rows": rows, "assisted_by": res.model, "cost": res.cost_usd, "partial": partial, "page": page,
             "skipped": len(res.data["rows"]) - len(rows)}
 
 
@@ -188,6 +322,8 @@ def result_row(entry, revision):
     # Older result JSON remains readable without rewriting any existing evidence.
     row.update(dict.fromkeys(EXTRA_FIELDS, ""))
     row.update(json.loads(row.pop("fields_json")))
+    for key in CODE_FIELDS:
+        row[key + "_source"] = _source(row, key)
     row["state"] = ("stale" if not revision or row["revision"] != revision else
                     "confirmed" if row["confirmed"] else "pending")
     return row
@@ -261,7 +397,7 @@ def to_csv(items, catalog=None):
     header = ["paper_id", "title", "doi", "pmid", "journal", "jcr_year", "impact_factor",
               "jcr_quartiles", "jcr_categories", "jcr_match", "id", "state", *FIELDS, *EXTRA_FIELDS,
               "page", "quote", "revision",
-              "assisted_by", "updated_at", "version"]
+              "assisted_by", "updated_at", "version", *(k + "_source" for k in CODE_FIELDS)]
     writer.writerow(header)
     for item in items:
         paper = item["paper"]

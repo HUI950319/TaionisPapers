@@ -9,6 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from .. import evidence, i18n, medical_results as medical, paper_meta, seer_analysis as seer, showjcr
+from .. import medical_budget, medical_gaps
 from ..llm import BudgetExceeded, LLMNotConfigured
 
 
@@ -70,6 +71,54 @@ def mount_medical_results(app, config, registry, render, json_body, reader_pdf, 
         return Response(medical.to_csv(items, catalog), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="medical-results.csv"'})
 
+    def download(content, name, media_type):
+        return Response(content, media_type=media_type, headers={
+            "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+    def evidence_view(request, ids, modifier):
+        local(request)
+        if len(modifier) > 80 or any(ord(c) < 32 for c in modifier):
+            raise HTTPException(400)
+        items, catalog = selection(request, ids, False)
+        audit = seer.analyze(registry, items)
+        language = i18n.config_language(config)
+        gaps = medical_gaps.build(registry, items, audit, modifier=modifier, tr=lambda k: i18n.translate(language, k))
+        return items, catalog, audit, gaps
+
+    @app.get("/medical-results-pairs.csv")
+    def medical_pairs(request: Request, ids: str = ""):
+        items, _ = selection(request, ids, False)
+        return download(seer.pairs_csv(registry, items), "medical-results-pairs.csv", "text/csv")
+
+    @app.get("/medical-matrix", response_class=HTMLResponse)
+    def medical_matrix_page(request: Request, ids: str = "", modifier: str = ""):
+        from .. import medical_matrix
+
+        items, catalog, audit, gaps = evidence_view(request, ids, modifier)
+        return render(request, "medical_matrix.html", items=items, catalog=catalog, audit=audit, gaps=gaps,
+                      matrix=medical_matrix.build(registry, items), questions=evidence.questions(registry),
+                      ids=",".join(str(item["paper"]["id"]) for item in items), fields=medical.FIELDS,
+                      cohort_fields=medical.COHORT_FIELDS, labels={**medical.FIELDS, **medical.COHORT_FIELDS},
+                      states=medical.STATES, test_labels=seer.TESTS)
+
+    @app.get("/medical-gaps.md")
+    def medical_gaps_report(request: Request, ids: str = "", modifier: str = ""):
+        _, _, _, gaps = evidence_view(request, ids, modifier)
+        return download(gaps["markdown"], "medical-gaps.md", "text/markdown")
+
+    @app.get("/medical-matrix.zip")
+    def medical_handoff(request: Request, ids: str = "", modifier: str = ""):
+        items, catalog, _, gaps = evidence_view(request, ids, modifier)
+        if not gaps["papers"]:
+            return problem("请先核对并确认至少一条当前 PDF 的结果。", 409)
+        from .. import medical_transfer
+
+        try:
+            bundle = medical_transfer.package(items, catalog, gaps, seer.pairs_csv(registry, items))
+        except ValueError as exc:
+            return problem(exc, 409)
+        return download(bundle, "medical-matrix.zip", "application/zip")
+
     @app.post("/api/medical-results/overlap")
     async def save_overlap(request: Request):
         local(request)
@@ -97,7 +146,8 @@ def mount_medical_results(app, config, registry, render, json_body, reader_pdf, 
 
         try:
             if extract:
-                result = medical.extract(llm, pid, path, int(config.llm["max_input_chars"]), check_revision)
+                result = medical.extract(llm, pid, path, int(config.llm["max_input_chars"]), check_revision,
+                                         reserve=lambda: medical_budget.reserve_read(registry, config), page=body.get("page"))
             else:
                 result = medical.save(registry, pid, path, body, check_revision)
             return {"ok": True, "revision": revision, **result}

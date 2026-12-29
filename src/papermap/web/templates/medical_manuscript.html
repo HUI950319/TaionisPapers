@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}{{ _("医学写作") }} - Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-manuscript.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+<div id="ms-editor">
+  <header class="row">
+    <h2>{{ _("医学写作") }}</h2>
+    <a class="ghost-btn" href="/medical-manuscript">{{ _("新建文稿") }}</a>
+    <select id="ms-drafts" aria-label="{{ _('打开文稿') }}">
+      <option value="">{{ _("打开文稿") }}</option>
+      {% for d in drafts %}<option value="{{ d.draft }}" {% if d.draft == initial.draft %}selected{% endif %}>{{ d.title }} · v{{ d.version }}</option>{% endfor %}
+    </select>
+    <span class="grow"></span>
+    <a href="/citations">{{ _("引用") }}</a><a href="/citecheck">{{ _("引用核对") }}</a>
+  </header>
+  <details class="ms-word">
+    <summary>{{ _("导入 Word 文稿") }} · DOCX / Zotero</summary>
+    <p class="small muted">{{ _("作为新稿保存，限 8 MB。保留已有 Zotero 引用域及文末书目，不刷新文库。编辑过的段落会简化行内格式。") }}</p>
+    <p class="small muted">{{ _("请先在 Word 副本中处理修订和复杂对象。保留各节内的 [[Z1]] 标记及其顺序。[[R1]] 是本库的证据记录。") }}</p>
+    <input type="file" id="ms-file" accept=".docx" aria-label="{{ _('导入 Word 文稿') }}">
+    <button class="secondary" id="ms-import">{{ _("导入为新稿") }}</button>
+  </details>
+  <div class="ms-layout">
+    <div class="ms-main">
+      <section class="card">
+        <div class="row">
+          <input id="ms-title" class="grow" maxlength="200" value="{{ initial.title }}" placeholder="{{ _('文稿名称') }}" aria-label="{{ _('文稿名称') }}">
+          <button id="ms-save">{{ _("保存版本") }}</button>
+          {% if initial.draft %}<a class="ghost-btn" id="ms-download" href="/medical-manuscript/{{ initial.draft }}/{{ initial.version }}.docx" download>{{ _("导出 Word") }} · v{{ initial.version }}</a>{% endif %}
+        </div>
+        <nav class="ms-tabs" aria-label="IMRaD">
+          {% for key, label in sections.items() %}<button class="secondary" data-section="{{ key }}">{{ label }} <small></small></button>{% endfor %}
+        </nav>
+        <textarea id="ms-text" maxlength="100000" rows="15" placeholder="{{ _('每行写一条论断，在同一行插入引用标记。') }}"></textarea>
+        <div class="row small muted"><span id="ms-count"></span><span class="grow"></span><span id="ms-saved"></span></div>
+        <p id="ms-status" role="status" aria-live="polite"></p>
+        {% if initial.imported %}
+        <details>
+          <summary>Zotero · {{ initial.zotero|length }} {% if initial.bibliography %} · {{ _("已保留文末书目") }}{% endif %}</summary>
+          {% for token, label in initial.zotero.items() %}<div class="small">{{ token }} · {{ label }}</div>{% endfor %}
+        </details>
+        {% endif %}
+        <details id="ms-revision">
+          <summary>{{ _("AI 修订建议") }}</summary>
+          <p class="small muted">{{ _("仅发送已保存的当前章节和修改要求至已配置的模型。请勿输入患者身份信息。每节限 8000 字符。") }}</p>
+          <div class="row">
+            <input class="grow" maxlength="500" id="ms-instruction" placeholder="{{ _('修改要求') }}" aria-label="{{ _('修改要求') }}">
+            <button class="secondary" id="ms-revise">{{ _("生成修订建议") }}</button>
+          </div>
+          <div id="ms-proposal" hidden>
+            <div id="ms-diff"></div>
+            <div class="row"><small id="ms-model" class="grow"></small>
+              <button id="ms-reject" class="secondary">{{ _("拒绝") }}</button>
+              <button id="ms-accept">{{ _("接受并保存") }}</button>
+            </div>
+          </div>
+        </details>
+      </section>
+      <section class="card">
+        <div class="row"><h3>{{ _("引文核对记录") }}</h3><span id="ms-tally" class="chip"></span></div>
+        <p class="small muted">{{ _("原句可以定位，仍需人工判断它能否支持该行论断。修改文字或依据后请重新核对。") }}</p>
+        <div id="ms-claims"></div>
+      </section>
+      {% if history %}
+      {% set events = {'edit': _('手动编辑'), 'revision': _('接受修订'), 'restore': _('恢复版本'), 'import': _('导入 Word 文稿')} %}
+      <details class="card">
+        <summary>{{ _("版本历史") }} · {{ history|length }}</summary>
+        {% for v in history %}
+        <div class="row ms-version">
+          <strong>v{{ v.version }}</strong> <span>{{ events[v.action] }}</span>
+          <span class="small muted grow">{{ v.created_at[:19]|replace("T", " ") }}</span>
+          {% if not loop.first %}<button class="secondary" data-restore="{{ v.version }}">{{ _("恢复版本") }}</button>{% endif %}
+        </div>
+        {% endfor %}
+      </details>
+      {% endif %}
+    </div>
+    <aside class="card ms-sources">
+      <div class="row">
+        <h3>{{ _("候选引用") }}</h3>
+        <span class="grow"></span>
+        {% if ids %}<a href="/medical-matrix?ids={{ ids }}">{{ _("证据矩阵与研究缺口") }}</a>{% endif %}
+      </div>
+      <p class="muted small">{{ _("仅列已确认结果。可按当前行的关键词排序，匹配仅作提示。") }}</p>
+      <div class="row">
+        <button id="ms-match" class="secondary">{{ _("按当前行推荐") }}</button>
+        {% if ids %}<a href="/medical-results?ids={{ ids }}">{{ _("医学结果对比") }}</a>{% endif %}
+      </div>
+      <div class="row ms-compose">
+        <button id="ms-compose">{{ _("用勾选结果起草综述") }}</button>
+        <span id="ms-checked" class="small muted"></span>
+      </div>
+      <div id="ms-candidates">
+        {% for rid, r in choices.items() %}
+        <article class="ms-source" data-rid="{{ rid }}">
+          <div class="row">
+            <label class="grow"><input type="checkbox" value="{{ rid }}" {% if not r.available %}disabled{% elif r.id in selected %}checked{% endif %}> R{{ rid }} · {{ r.endpoint }}</label>
+            <span class="ms-score small"></span>
+          </div>
+          <a class="ms-paper" target="_blank" rel="noopener" href="/?id={{ r.paper_id }}">{{ r.title or r.doi or r.paper_id }}</a>
+          <div class="small">{{ [r.cohort, r.exposure, r.reference, r.model, r.effect, r.ci95]|select|join(" · ") }}</div>
+          <details>
+            <summary>PDF {{ r.page }} · v{{ r.version }} {% if r.exhibit %} · {{ r.exhibit }}{% endif %}</summary>
+            <blockquote>{{ r.quote }}</blockquote>
+            {% if r.methods_quote %}<a href="/reader/{{ r.paper_id }}?page={{ r.methods_page }}" target="_blank" rel="noopener">{{ _("方法") }} · {{ r.methods_page }} ↗</a><blockquote>{{ r.methods_quote }}</blockquote>{% endif %}
+          </details>
+          <div class="row">
+            <a href="/reader/{{ r.paper_id }}?page={{ r.page }}" target="_blank" rel="noopener">PDF {{ r.page }} ↗</a>
+            <a href="/medical-results?ids={{ r.paper_id }}#med-result-{{ rid }}" target="_blank" rel="noopener">R{{ rid }} ↗</a>
+            <span class="grow"></span>
+            {% if r.available %}<button class="secondary" data-insert="{{ rid }}">{{ _("插入引用") }}</button>
+            {% else %}<span class="ms-warn">{{ _("原文已变更或缺失") }}</span>{% endif %}
+          </div>
+        </article>
+        {% else %}<p class="muted">{{ _("请先核对并确认至少一条当前 PDF 的结果。") }} <a href="/">{{ _("返回文献库") }}</a></p>{% endfor %}
+      </div>
+    </aside>
+  </div>
+  <script type="application/json" id="ms-data">{{ {'state': initial, 'choices': choices, 'ids': ids}|tojson }}</script>
+  <template id="ms-votes"><select aria-label="{{ _('是否支持论断') }}">{% for key, label in verdicts.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></template>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-manuscript.js?v={{ static_v }}"></script>{% endblock %}

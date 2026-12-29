@@ -567,6 +567,24 @@ class Registry:
                               "WHERE paper_id=?", (existing_id, paper_id))
             if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='medical_results'").fetchone():
                 self.conn.execute("UPDATE medical_results SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
+            if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='medical_extract_values'").fetchone():
+                self.conn.execute("UPDATE medical_extract_values SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
+            if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='medical_triage_decisions'").fetchone():
+                # A pending row is only an undo marker. Never silently discard conflicting decisions.
+                if self.conn.execute("""SELECT 1 FROM medical_triage_decisions a
+                        JOIN medical_triage_decisions b USING(lens_id)
+                        WHERE a.paper_id=? AND b.paper_id=? AND a.decision!='pending' AND b.decision!='pending'
+                          AND (a.decision!=b.decision OR a.note!=b.note)""", (paper_id, existing_id)).fetchone():
+                    raise ValueError("两篇论文的速筛判断或备注不同，请先在文献速筛中核对。")
+                self.conn.execute("""DELETE FROM medical_triage_decisions WHERE paper_id=? AND decision='pending'
+                        AND lens_id IN (SELECT lens_id FROM medical_triage_decisions WHERE paper_id=?)""",
+                        (existing_id, paper_id))
+                self.conn.execute("""UPDATE medical_triage_changes SET paper_id=? WHERE paper_id=?
+                        AND batch_id IN (SELECT id FROM medical_triage_batches WHERE lens_id NOT IN
+                            (SELECT lens_id FROM medical_triage_decisions WHERE paper_id=?))""",
+                        (existing_id, paper_id, existing_id))
+                self.conn.execute("UPDATE OR IGNORE medical_triage_decisions SET paper_id=? WHERE paper_id=?",
+                                  (existing_id, paper_id))
             self.conn.execute("UPDATE files SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
             self.conn.execute("UPDATE update_cards SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
             if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='gap_hits'").fetchone():

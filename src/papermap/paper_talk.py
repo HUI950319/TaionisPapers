@@ -12,7 +12,7 @@ import json
 import re
 from uuid import uuid4
 
-from . import chat, excluded_models, library, meeting_roster, notecards
+from . import chat, excluded_models, library, medical_budget, meeting_roster, notecards
 from .kb_writer import editable_part
 from .meeting_chair import Chair
 from .meeting_sources import MARK, PIECE
@@ -212,6 +212,8 @@ class PaperTalk(Talk):
 
     def welcome(self, rid, card):
         found = meeting_roster.attached(card)
+        if found.get("preset") == "deep":
+            medical_budget.reserve_read(self.db, self.config)  # both button and typed confirmations
         super().welcome(rid, card)
         if found.get("preset") == "deep":
             asks = dict(DEEP)

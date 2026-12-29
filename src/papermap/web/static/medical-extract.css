@@ -1,0 +1,86 @@
+#medical-extract {
+  container-type:inline-size; font-size:13px; font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere; line-height:1.55; padding-bottom:24px;
+}
+#medical-extract [hidden] { display:none !important; }
+#medical-extract :is(h2,h3,button,label) { margin:0; }
+#medical-extract label { display:grid; gap:4px; min-width:0; font-size:12px; color:var(--muted); }
+#medical-extract summary { cursor:pointer; }
+#medical-extract .row { gap:8px; }
+#medical-extract .me-panel {
+  padding:14px 16px; margin:12px 0; background:var(--card); border:1px solid var(--line); border-radius:12px;
+}
+.me-panel p { margin:8px 0 0; }
+#me-picker { border-top:1px solid var(--line); padding-top:11px; margin-top:12px; }
+#me-picker[open] summary { margin-bottom:12px; }
+#me-picker summary b, .me-value { color:var(--accent); }
+#me-options {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));
+  max-height:36vh; overflow:auto; margin:12px 0; gap:5px;
+}
+#medical-extract #me-options label {
+  display:flex; align-items:baseline; gap:7px; color:var(--fg); background:var(--side); cursor:pointer;
+  padding:6px 9px; border-radius:8px; border:1px solid transparent; font-size:13px;
+}
+#me-options input { flex:none; margin:0; accent-color:var(--accent); }
+#medical-extract #me-options label:has(input:checked) { border-color:var(--accent); background:var(--accent-soft); }
+#medical-extract #me-options label:has(input:disabled) { opacity:.65; }
+#me-status:not(:empty) { margin-top:10px; color:var(--accent); }
+#medical-extract .me-filters {
+  position:sticky; top:0; z-index:1; background:var(--card); padding:8px 10px;
+  border:1px solid var(--line); border-radius:10px;
+}
+.me-filters [aria-pressed=true] { background:var(--accent-soft); border-color:var(--accent); color:var(--accent); }
+#medical-extract .me-paper { padding:0; overflow:hidden; }
+.me-paper > summary { font-weight:600; padding:13px 16px; }
+.me-paper > summary:hover { background:var(--side-hover); }
+.me-paper[open] > summary { background:var(--accent-soft); }
+.me-paper > summary b { color:var(--accent); margin-right:5px; }
+.me-tag { white-space:nowrap; margin-left:8px; color:var(--muted); font-size:12px; font-weight:400; }
+.me-meta, .me-abstract { padding:8px 16px; font-size:12px; color:var(--muted); }
+.me-abstract summary { color:var(--accent); }
+.me-abstract p, .me-context { white-space:pre-wrap; max-height:220px; overflow:auto; color:var(--fg); }
+.me-line {
+  display:grid; grid-template-columns:1.05fr 1.05fr 2.35fr minmax(108px,.8fr); padding:10px 16px;
+  gap:10px 16px; align-items:start; border-top:1px solid var(--line);
+}
+.me-line > * { min-width:0; }
+.me-head { background:var(--toolbar); color:var(--muted); font-size:12px; padding-block:7px; }
+.me-cell:hover { background:var(--side-hover); }
+.me-source { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.me-source code { color:var(--muted); font-size:11px; background:transparent; }
+.me-cell blockquote { border-left:2px solid var(--accent); margin:6px 0 0; padding-left:9px; }
+.me-action { display:flex; gap:6px; flex-wrap:wrap; align-items:center; font-size:12px; color:var(--muted); }
+#medical-extract .me-action button { padding:4px 8px; white-space:normal; }
+.me-warning, #medical-extract :is([data-state=pending],[data-state=stale]) .me-action { color:var(--warn); }
+#medical-extract [data-state=confirmed] .me-action { color:var(--ok); }
+#medical-extract dialog {
+  width:min(660px,94vw); max-height:86vh; box-sizing:border-box; background:var(--card); color:var(--fg);
+  border:1px solid var(--line); border-radius:14px; padding:0 20px; box-shadow:var(--shadow);
+}
+#medical-extract dialog::backdrop { background:rgba(17,31,51,.30); }
+#medical-extract #me-fields { width:min(950px,94vw); }
+#medical-extract dialog form { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+#medical-extract dialog :is(header,footer) { position:sticky; z-index:2; padding-block:14px; background:var(--card); }
+#medical-extract dialog header { top:0; border-bottom:1px solid var(--line); }
+#medical-extract dialog footer { bottom:0; border-top:1px solid var(--line); }
+#medical-extract dialog p { margin:0; }
+#medical-extract dialog input:read-only { background:var(--side); }
+#medical-extract dialog textarea { resize:vertical; }
+#medical-extract .me-definition { display:grid; grid-template-columns:1.2fr 2fr .8fr .6fr 32px; align-items:end; gap:8px; margin:0 0 10px; }
+#medical-extract .me-definition button { padding:7px 5px; }
+#me-history p { white-space:pre-wrap; border-top:1px solid var(--line); padding:10px 0; }
+#me-history summary { color:var(--accent); }
+#medical-extract .me-context { padding:10px; border-radius:8px; background:var(--side); }
+@container (max-width:780px) {
+  .me-head { display:none; }
+  .me-cell { grid-template-columns:1fr 1fr; gap:6px 12px; padding:12px; }
+  .me-cell > div:nth-child(3), .me-cell > div:last-child { grid-column:1/-1; }
+  .me-cell[data-state=empty] > div:nth-child(3) { display:none; }
+  #medical-extract .me-definition { grid-template-columns:1fr 1fr; padding-bottom:10px; border-bottom:1px solid var(--line); }
+}
+@container (max-width:460px) {
+  #medical-extract .me-panel:not(.me-paper) { padding:10px; }
+  #medical-extract .me-filters { position:static; }
+  #medical-extract .me-config .grow { flex:1 1 100%; }
+}

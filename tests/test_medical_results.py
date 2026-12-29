@@ -85,6 +85,16 @@ def test_manual_rows_confirm_edit_and_export(example, registry):
     assert registry.get_paper(pid)["card_json"] == original and not mock.calls
 
 
+def test_structured_reading_obeys_daily_limit_but_manual_entry_is_available(example, config):
+    web, pid, _, body, mock = example
+    config.raw.setdefault("tracking", {})["daily_limits"] = {"read": 0}
+    api = f"/api/medical-results/{pid}"
+    denied = web.post(api + "/extract", json=body)
+    assert denied.status_code == 400 and "今日精读" in denied.json()["message"]
+    assert not mock.calls
+    assert web.post(api + "/save", json={**body, **ROW, "confirmed": True}).json()["ok"]
+
+
 def test_opt_in_only_and_strict_quotation(example, registry):
     web, pid, _, body, mock = example
     api = f"/api/medical-results/{pid}"
@@ -139,7 +149,7 @@ def test_stale_source_conflict_and_doi_merge(example, registry):
 def test_local_only_csrf_and_missing_full_text(example, registry):
     web, pid, _, body, mock = example
     remote = {remote_web.HEADER: remote_web.SECRET}
-    for route in ("/medical-results", "/medical-results.csv"):
+    for route in ("/medical-results", "/medical-results.csv", "/medical-results-pairs.csv"):
         assert web.get(f"{route}?ids={pid}", headers=remote).status_code == 403
         assert web.get(f"{route}?ids={pid}&pv=4").status_code == 400
         assert web.get(route + "?ids=" + "9" * 80).status_code == 400
@@ -172,6 +182,24 @@ def test_partial_extraction_only_accepts_sent_pages(example, config):
     assert len(mock.last_messages[1]["content"]) <= 47
     pages, partial = medical_results._page_text(pdf, 60000)
     assert not partial and QUOTE in pages[2]
+
+
+def test_extract_only_selected_result_page_and_keep_input_limit(example, config):
+    web, pid, _, body, mock = example
+    api = f"/api/medical-results/{pid}/extract"
+    for invalid in (0, True, 3, "1", -1):
+        assert web.post(api, json={**body, "page": invalid}).status_code == 400
+    assert not mock.calls
+    mock.outputs.append(json.dumps({"rows": [ROW, dict(ROW, page=1)]}))
+    data = web.post(api, json={**body, "page": 2}).json()
+    assert data["page"] == 2 and len(data["rows"]) == 1 and not data["partial"]
+    sent = mock.last_messages[1]["content"]
+    assert "[PDF page 2]" in sent and "[PDF page 1]" not in sent and "Adults n=50" not in sent
+    config.llm["max_input_chars"] = 47
+    mock.outputs.append(json.dumps({"rows": [ROW]}))
+    data = web.post(api, json={**body, "page": 2}).json()
+    assert data["partial"] and data["rows"] == []
+    assert len(mock.last_messages[1]["content"]) <= 47
 
 
 def test_source_changed_during_model_call_discards_preview(example, monkeypatch):
@@ -212,3 +240,72 @@ def test_compares_selected_papers_without_allowing_cross_paper_updates(example, 
     assert web.post(url, json=row).json()["ok"]
     assert [r["endpoint"] for r in export(web, f"{other},{pid}")] == ["DFS", "OS"]
     assert len(export(web, other)) == 1 and not mock.calls
+
+
+def test_seer_fields_preview_review_and_export(example, registry, tmp_path):
+    web, _, _, body, mock = example
+    methods = "SEER included C73.9 and morphology 8260/3. Surgery plus radiotherapy. No chemotherapy."
+    quote = "Table 3. OS: HR 0.81, P < 0.01. P for interaction = 0.36."
+    pdf = make_pdf(tmp_path / "details.pdf", [methods, quote])
+    pid = registry.create_paper(title="SEER details", status="done")
+    revision = evidence.document_revision(pdf)
+    registry.upsert_file(revision, str(pdf), pdf.stat().st_size, pdf.stat().st_mtime, pid)
+    body = dict(body, revision=revision)
+    api = f"/api/medical-results/{pid}"
+    fields = dict(site_code="C73.9", morphology_code="8260", behavior_code="/3", surgery="Surgery",
+                  radiotherapy="radiotherapy", chemotherapy="No chemotherapy",
+                  treatment_combination="Surgery plus radiotherapy", outcome_code="OS", effect_measure="HR",
+                  effect_p="< 0.01", exhibit="Table 3")
+    row = dict(ROW, **fields, effect="HR 0.81", ci95="", subgroup="", subgroup_p="", interaction_p="0.36",
+               page=2, quote=quote, methods_page=1, methods_quote=methods)
+    guessed = dict(row, site_code="C73", morphology_code="8261", behavior_code="/1", chemotherapy="chemotherapy",
+                   outcome_code="DSS", effect_measure="OR", effect_p="0.36", exhibit="Table 2")
+    mock.outputs.append(json.dumps({"rows": [row, guessed]}))
+    first, second = web.post(api + "/extract", json=body).json()["rows"]
+    assert first == row
+    assert all(not second[k] for k in fields if guessed[k] != row[k])
+    assert all(k in mock.last_system for k in fields)
+    assert not export(web, pid)
+    saved = web.post(api + "/save", json={**body, **row, "confirmed": True}).json()
+    current, = export(web, pid)
+    assert all(current[k] == value for k, value in fields.items())
+    assert current["site_code_source"] == "methods_quote" and current["outcome_code_source"] == "quote"
+    html = web.get(f"/medical-results?ids={pid}").text
+    assert all(f'name="{key}"' in html for key in fields)
+    assert f"/medical-matrix?ids={pid}" in html
+    reviewed = {**body, **row, "id": saved["id"], "version": 1, "outcome_code": "Reviewer OS"}
+    assert web.post(api + "/save", json=reviewed).json()["ok"]
+    # Older clients omit new fields, even when supplying the methods quote.
+    legacy = {k: v for k, v in reviewed.items() if k not in fields}
+    assert web.post(api + "/save", json={**legacy, "version": 2}).json()["ok"]
+    current, = export(web, pid)
+    assert current["outcome_code"] == "Reviewer OS" and current["outcome_code_source"] == "manual"
+    assert current["exhibit"] == "Table 3"
+    assert web.post(api + "/save", json={**body, **row, "exhibit": "x" * 501}).status_code == 400
+
+
+def test_no_borrowing_p_values_or_codes_from_unrelated_labels():
+    for quote in ("HR 0.85, P for trend = 0.04.", "HR 0.85, heterogeneity P = 0.04.",
+                  "HR 0.85, interaction P = 0.04.", "HR 0.85, P = 0.03 and P = 0.04."):
+        row = dict(ROW, quote=quote, subgroup="", effect_p="0.04", behavior_code="4")
+        medical_results._ground_candidate(row)
+        assert not row["effect_p"] and not row["behavior_code"]
+    subgroup = dict(ROW, effect_p="0.06", outcome_code="OS")
+    medical_results._ground_candidate(subgroup)
+    assert not subgroup["effect_p"] and not subgroup["outcome_code"]
+    assert subgroup["subgroup_p"] == "0.06" and subgroup["interaction_p"] == "0.40"
+    other = dict(ROW, subgroup="men", quote="In women, HR 0.85, P = 0.06.")
+    medical_results._ground_candidate(other)
+    assert not other["subgroup_p"]
+
+
+def test_candidates_cannot_relabel_years_table_numbers_or_ratios():
+    row = dict(ROW, quote="Table 3. Among women HR 0.85, P = 0.06.", methods_quote="SEER 2010 to 2019.",
+               site_code="3", behavior_code="3", morphology_code="2010", effect="OR 0.85",
+               exhibit="3", effect_measure="OR", subgroup="", effect_p="0.06")
+    medical_results._ground_candidate(row)
+    assert not any(row[k] for k in ("site_code", "behavior_code", "morphology_code", "effect",
+                                    "exhibit", "effect_measure", "effect_p"))
+    repeated = dict(ROW, quote=QUOTE + " P for interaction = 0.40.")
+    medical_results._ground_candidate(repeated)
+    assert not repeated["interaction_p"]

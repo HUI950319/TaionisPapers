@@ -1,0 +1,178 @@
+{% extends "base.html" %}
+{% from "_showjcr.html" import journal with context %}
+{% block title %}{{ _("文献速筛") }} · Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-triage.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+{% macro actions() %}
+  {% for key in ('include','exclude','undecided') %}<button type="button" class="secondary" data-choice="{{ key }}">{{ states[key] }}</button>{% endfor %}
+{% endmacro %}
+<div class="mt-page" {% if lens %}id="medical-triage" data-lens="{{ lens.id }}" data-sig="{{ lens.sig }}" data-view="{{ scope.view }}" data-source="{{ scope.source }}"{% endif %}>
+  <header class="mt-row">
+    <h1>{{ _("文献速筛") }}</h1><span class="grow"></span>
+    {% if lens %}
+      <a href="#triage-history">{{ _("判断历史") }}</a>
+      <a href="#triage-insights">{{ _("纳排归纳") }}</a>
+      <a class="ghost-btn" href="/tracking/medical?lens={{ lens.id }}">{{ _("医学筛选复核") }} ↗</a>
+    {% else %}<a href="/tracking">{{ _("新文献") }}</a>{% endif %}
+  </header>
+  {% if not lens %}
+    <p class="notice">{{ _("请先在「新文献」的「AI 筛选」里创建视角。") }}</p>
+  {% else %}
+  <p class="muted">{{ _("判断只对当前视角生效。不会更改全库收录状态、主题分或医学复核记录。") }}</p>
+  <nav class="mt-row" aria-label="{{ _('文献来源') }}">
+    {% for key, label in sources.items() %}<a class="tr-tab" href="{{ link(source=key, state='all', offset=0) }}" {% if key == scope.source %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+    <span class="grow"></span>
+    {% for key, label in views.items() %}<a class="tr-tab" data-view-key="{{ key }}" href="{{ link(view=key) }}" {% if key == scope.view %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  </nav>
+  <form method="get" class="mt-box mt-filters">
+    <input type="hidden" name="source" value="{{ scope.source }}">
+    <input type="hidden" name="state" value="{{ scope.state }}">
+    <input type="hidden" name="view" value="{{ scope.view }}">
+    <div class="mt-row">
+      <label>{{ _("视角") }}<select name="lens">{% for choice in lenses %}<option value="{{ choice.id }}" {{ 'selected' if choice.id == lens.id }}>{{ choice.name }}</option>{% endfor %}</select></label>
+      <label class="grow">{{ _("搜索") }}<input type="search" name="q" maxlength="200" value="{{ scope.q }}" placeholder="{{ _('标题、期刊、PMID 或 DOI') }}"></label>
+      <label>{{ _("排序") }}<select name="sort">{% for key,label in sorts.items() %}<option value="{{ key }}" {{ 'selected' if key == scope.sort }}>{{ label }}</option>{% endfor %}</select></label>
+      <label>{{ _("最低主题分") }}<input type="number" name="min" min="0" max="10" step="any" value="{{ scope.min }}" placeholder="{{ _('不限') }}"></label>
+      <button type="submit">{{ _("筛选") }}</button>
+      <a class="ghost-btn" href="?lens={{ lens.id }}&amp;source={{ scope.source }}&amp;view={{ scope.view }}">{{ _("清除筛选") }}</a>
+    </div>
+    {% if catalog %}
+      <details {{ 'open' if journal_filters }}><summary>ShowJCR · {{ catalog.year }} · {{ _("期刊筛选与排序") }}</summary>
+        <div class="mt-row">{% include "_journal_controls.html" %}<button type="submit" class="secondary">{{ _("筛选") }}</button></div>
+      </details>
+    {% elif journal_unavailable %}<p class="notice">{{ _("无法读取 ShowJCR，请检查本机数据库路径和版本。") }}</p>{% endif %}
+  </form>
+  <nav class="mt-row mt-counts" aria-label="{{ _('人工判断') }}">
+    {% for key,label in states.items() %}
+      <a href="{{ link(state=key,offset=0) }}" {% if key == scope.state %}aria-current="page"{% endif %}>{{ label }} <b>{{ counts[key] }}</b></a>
+    {% endfor %}
+    <span class="grow"></span><span class="muted">{{ offset + 1 if items else 0 }}–{{ offset + items|length }} / {{ counts[scope.state] }}</span>
+  </nav>
+  <span role="status" id="mt-feedback"></span>
+  {% if items %}
+    <div class="mt-tools mt-box">
+      <div class="mt-row">
+        <label><input type="checkbox" id="mt-all"> {{ _("全选本页") }} <b id="mt-count">0</b></label>
+        <div class="mt-row" id="mt-bulk">{{ actions() }}</div>
+        <button class="ghost-btn" id="mt-clear" type="button">{{ _("清空暂存") }}</button>
+        <span class="grow"></span>
+        <input id="mt-note" maxlength="500" aria-label="{{ _('本批理由（可选）') }}" placeholder="{{ _('本批理由（可选）') }}">
+        <button type="button" id="mt-preview" disabled>{{ _("预览判断") }} · <span id="mt-total">0</span></button>
+      </div>
+      <div class="mt-help"><kbd>J</kbd> / <kbd>K</kbd> {{ _("切换论文") }} · <kbd>Enter</kbd> {{ _("详情") }}
+        · <kbd>I</kbd> {{ _("纳入") }} · <kbd>E</kbd> {{ _("排除") }} · <kbd>U</kbd> {{ _("待定") }}
+        · {{ _("先暂存，预览确认后才保存。") }}</div>
+    </div>
+    <div class="mt-scroll">
+      <table class="mt-list">
+        <thead><tr><th>{{ _("选择") }}</th><th>{{ _("标题") }}</th><th class="mt-meta">{{ _("期刊") }} · {{ _("年份") }}</th>
+          <th class="mt-meta">{{ _("主题分") }} · {{ _("理由") }}</th><th>{{ _("人工判断") }}</th></tr></thead>
+        <tbody>
+        {% for r in items %}
+          <tr data-id="{{ r.id }}" id="mt-{{ r.id }}" data-current="{{ r.decision }}">
+            <td><input class="mt-select" type="checkbox" aria-label="{{ _('选择') }} {{ r.title }}"></td>
+            <td><button type="button" class="mt-title">{{ r.title or _("无标题") }}</button>
+              <small class="mt-meta">
+                {% if scope.source == 'candidates' %}{{ statuses.get(r.status,'') }}
+                {% else %}{{ _('文献库') }} · {{ {'unread':_('未读'),'reading':_('在读'),'read':_('已读')}.get(r.read_status,'—') }}
+                  {% if r.status == 'awaiting_pdf' %} · {{ _("缺 PDF") }}{% endif %}
+                {% endif %}
+                {% if r.pmid %} · PMID {{ r.pmid }}{% endif %}
+                {% if r.reviewed_at %} · {{ _("已人工复核") }}{% endif %}
+              </small>
+              <template>
+                <h2>{{ r.title or _("无标题") }}</h2>
+                <p>{{ r.journal or "—" }} · {{ r.year or "—" }}{% if r.pmid %} · PMID {{ r.pmid }}{% endif %}{% if r.doi %} · DOI {{ r.doi }}{% endif %}</p>
+                {{ journal(r, 'detail') }}
+                <p><strong>{{ _("主题分") }} · {{ '%g'|format(r.score) if r.score is not none else _('未打分') }}</strong> {{ r.reason or '' }}</p>
+                {% if r.reviewed_at %}<p><strong>{{ _("已人工复核") }}</strong> {{ designs.get(r.design,'') }} {{ databases.get(r.seer_use,'') }} {{ r.medical_note }}</p>{% endif %}
+                <p><strong>{{ states[r.decision] }}</strong> {{ r.note }}</p>
+                <p class="mt-abstract">{{ r.abstract or _("暂无摘要") }}</p>
+                {% if scope.source == 'candidates' %}
+                  <a href="/tracking/medical?lens={{ lens.id }}&amp;tab=all&amp;offset={{ offsets.get(r.id,0) }}#medical-{{ r.id }}">{{ _("医学筛选复核") }} ↗</a>
+                  · <a href="/tracking?candidate={{ r.id }}#cand-{{ r.id }}">{{ _("新文献") }} ↗</a>
+                {% else %}<a href="/?id={{ r.id }}">{{ _("文献库") }} ↗</a>{% endif %}
+              </template>
+            </td>
+            <td class="mt-meta">{{ r.journal or "—" }} · {{ r.year or "—" }} {{ journal(r) }}</td>
+            <td class="mt-meta"><b>{{ '%g'|format(r.score) ~ '/10' if r.score is not none else _('未打分') }}</b>
+              {% if r.reason %}<small class="mt-reason">{{ r.reason }}</small>{% endif %}</td>
+            <td><div><span class="mt-tag">{{ states[r.decision] }}</span> <strong class="mt-draft"></strong></div>
+              <small class="mt-meta mt-reason">{{ r.note }}</small><div class="mt-actions">{{ actions() }}</div></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <nav class="mt-row mt-paging">
+      {% if offset %}<a class="ghost-btn" href="{{ link(offset=offset-page_size) }}">← {{ _("上一页") }}</a>{% endif %}
+      <span class="grow"></span>
+      {% if offset + page_size < counts[scope.state] %}<a class="ghost-btn" href="{{ link(offset=offset+page_size) }}">{{ _("下一页") }} →</a>{% endif %}
+    </nav>
+    <dialog id="mt-detail" aria-label="{{ _('详情') }}">
+      <div class="mt-row"><span id="mt-index"></span><span class="grow"></span>
+        <button type="button" id="mt-prev" class="secondary">{{ _("上一篇") }}</button><button type="button" id="mt-next" class="secondary">{{ _("下一篇") }}</button>
+        <button type="button" class="ghost-btn" data-close>{{ _("关闭") }}</button>
+      </div>
+      <article></article><div class="mt-row mt-foot">{{ actions() }}<strong class="mt-draft"></strong></div>
+    </dialog>
+    <dialog id="mt-plan" aria-label="{{ _('预览判断') }}">
+      <h2>{{ _("预览判断") }} · {{ lens.name }}</h2>
+      <p>{{ _("本批理由") }} · <span id="mt-plan-note"></span></p><ol></ol>
+      <div class="mt-row mt-foot"><button type="button" class="secondary" data-close>{{ _("取消") }}</button><button type="button" id="mt-commit">{{ _("确认保存") }}</button></div>
+    </dialog>
+  {% else %}<p class="mt-box">{{ _("没有符合条件的文献。") }}</p>{% endif %}
+  <details id="triage-history" class="mt-box mt-panel">
+    <summary>{{ _("判断历史") }} · {{ lens.name }}</summary>
+    <p class="muted">{{ _("撤销只恢复本批次写入的判断与理由。之后改过的记录会跳过。") }}</p>
+    {% for batch in history.batches %}
+      <details>
+        <summary>#{{ batch.id }} · {{ batch.created_at[:16]|replace('T',' ') }} UTC · {{ sources[batch.source] }} · {{ batch.changes|length }} {{ _("篇") }} {% if batch.undone_at %}· {{ _("已撤销") }}{% endif %}</summary>
+        {% if batch.note %}<p>{{ batch.note }}</p>{% endif %}
+        <ol>{% for change in batch.changes %}
+          <li>{{ states[change.old_decision] }} → {{ states[change.decision] }} · {{ change.title }}
+            {% if change.old_note %}<small>{{ _("原理由") }} · {{ change.old_note }}</small>{% endif %}
+            {% if change.skipped %}<strong>{{ _("已跳过") }}</strong>{% endif %}</li>
+        {% endfor %}</ol>
+        {% if not batch.undone_at %}<button type="button" class="secondary" data-undo="{{ batch.id }}">{{ _("撤销本批") }}</button>{% endif %}
+      </details>
+    {% else %}<p>{{ _("暂无判断记录") }}</p>{% endfor %}
+    <nav class="mt-row">
+      {% if history.start %}<a href="{{ link(history=[0,history.start-history.size]|max) }}#triage-history">{{ _("上一页") }}</a>{% endif %}
+      {% if history.more %}<a href="{{ link(history=history.start+history.size) }}#triage-history">{{ _("下一页") }}</a>{% endif %}
+    </nav>
+  </details>
+  {% set s = insights %}
+  <details id="triage-insights" class="mt-box mt-panel">
+    <summary>{{ _("纳排归纳") }} · {{ lens.name }} · {{ _("纳入") }} {{ s.included }} / {{ _("排除") }} {{ s.excluded }}</summary>
+    <p class="muted">{{ _("汇总本视角全部人工纳排，含文献库，不受本页筛选影响。按篇计数，同篇可有多项。研究设计优先采用人工复核，其余按题名和摘要匹配。数据库提及不代表实际使用。") }}</p>
+    {% if not s.enough %}<p class="notice">{{ _("样本不足。纳入与排除各至少 3 篇后再生成检索词建议。") }}</p>{% endif %}
+    <div class="mt-stats">
+      {% for key,label in [('database',_('数据库提及')), ('design',_('研究设计')), ('terms',_('标题关键词'))] %}
+        <table><thead><tr><th>{{ label }}</th><th>{{ _("纳入") }}</th><th>{{ _("排除") }}</th></tr></thead>
+          <tbody>{% for pair in s.differences[key] %}<tr><td>{{ pair.label }}</td><td>{{ (pair.a ~ '/' ~ s.included) if s.included else '—' }}</td><td>{{ (pair.b ~ '/' ~ s.excluded) if s.excluded else '—' }}</td></tr>
+          {% else %}<tr><td colspan="3">—</td></tr>{% endfor %}</tbody></table>
+      {% endfor %}
+    </div>
+    <h3>{{ _("主题分与人工判断不一致的 PMID") }}</h3>
+    <p>{{ _("纳入") }} &lt; {{ s.threshold }} · {{ s.low|join(', ') or '—' }}<br>{{ _("排除") }} ≥ {{ s.threshold }} · {{ s.high|join(', ') or '—' }}</p>
+    <p class="muted">{{ _("未打分") }} {{ s.unscored }} · {{ _("缺少有效 PMID") }} {{ s.missing }} · {{ _("纳排冲突，已跳过") }} {{ s.conflicts|join(', ') or '—' }}</p>
+    <h3>{{ _("PubMed 检索词建议") }}</h3>
+    <p>{{ _("可用 OR 补充同义词，或用 AND 缩小范围。下表只模拟单个词在本地题名或摘要中的命中，实际结果须用 PubMed 验证。") }}</p>
+    {% for suggestion in s.proposals %}
+      <div class="mt-proposal">
+        <button type="button" class="secondary" data-copy="{{ suggestion.query }}">{{ _("复制") }} · {{ suggestion.query }}</button>
+        <p>{{ _("漏掉的 PMID") }} · {{ suggestion.missed|join(', ') or '—' }}<br>{{ _("误命中的 PMID") }} · {{ suggestion.false_hits|join(', ') or '—' }}</p>
+      </div>
+    {% else %}<p class="muted">{{ _("暂无可建议的检索词") }}</p>{% endfor %}
+    <p class="muted">{{ _("复制两组 PMID，在「新文献」的 PubMed 高级检索中手动验证，每次最多 500 个。此处不联网、不改订阅。") }}</p>
+    <div class="mt-row">
+      <button class="secondary" type="button" data-copy="{{ s.include|join(' ') }}" {{ 'disabled' if not s.include }}>{{ _("复制纳入 PMID") }} · {{ s.include|length }}</button>
+      <button class="secondary" type="button" data-copy="{{ s.exclude|join(' ') }}" {{ 'disabled' if not s.exclude }}>{{ _("复制排除 PMID") }} · {{ s.exclude|length }}</button>
+      <a href="/tracking">{{ _("新文献") }} ↗</a><span role="status" id="mt-copied"></span>
+    </div>
+  </details>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-triage.js?v={{ static_v }}"></script>{% endblock %}

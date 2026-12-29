@@ -16,6 +16,7 @@ from .i18n import L
 LIMIT = 32
 API = "/api/users/0"
 OFFLINE = L("请启动 Zotero 桌面端，并启用本地 API。")
+TIMEOUT = L("Zotero 本地查询超时，请等文库空闲后重新预览。")
 TARGET = L("请在 Zotero 个人文库中选中一个可写且路径唯一的分类。")
 STALE = L("预览已失效，或题录、分类、查重结果已改变。请重新预览。")
 INVALID = L("题录不完整或包含本地路径，请先检查论文元数据。")
@@ -111,9 +112,12 @@ def _json(response):
 
 
 def _pages(client, resource, **params):
+    # Large libraries can take longer than 12 seconds to search by title.
+    # Keep the short connection and Connector write timeouts.
+    timeout = httpx.Timeout(12, read=60) if resource == "/items/top" else client.timeout
     start = 0
     while True:
-        r = client.get(API + resource, params={**params, "limit": 500, "start": start})
+        r = client.get(API + resource, params={**params, "limit": 500, "start": start}, timeout=timeout)
         rows = _json(r)
         total = r.headers.get("Total-Results", "")
         if not isinstance(rows, list) or not total.isdigit() or (not rows and start < int(total)):

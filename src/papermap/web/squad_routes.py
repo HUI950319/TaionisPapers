@@ -8,7 +8,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from .. import chat, evidence, excluded_models
+from .. import chat, evidence, excluded_models, medical_budget
 from ..registry import now_iso
 from ..squad import proposals as props
 from ..squad import evaluate, models, roles, runtime, store, teams
@@ -190,6 +190,8 @@ def mount_squads(app, config, registry, pipeline, render, json_body, md_html, tr
             cap = float(body.get("cap_usd") if body.get("cap_usd") not in (None, "") else models.settings(config)["default_cap_usd"])
             if not 0 <= cap <= 50:
                 raise ValueError("费用上限需要在 0–50 美元之间。")
+            if key == "deep":
+                medical_budget.reserve_read(registry, config)
         except (ValueError, TypeError) as exc:
             return problem(exc)
         if request.state.remote:
@@ -209,6 +211,8 @@ def mount_squads(app, config, registry, pipeline, render, json_body, md_html, tr
             return tr("约 {n} 次模型调用", n=est.get("calls", 0)) + usd \
                 + " · " + tr("费用上限") + f" ${float(body.get('cap_usd') or models.settings(config)['default_cap_usd']):.2f}"
         cap = float(body.get("cap_usd") if body.get("cap_usd") not in (None, "") else models.settings(config)["default_cap_usd"])
+        if key == "deep":
+            medical_budget.reserve_read(registry, config)
         rid = store.create_run(registry, key, title, goal, params, max(0.0, min(50.0, cap)), est["usd"])
         runner.start(rid)
         return rid
@@ -433,6 +437,11 @@ def mount_squads(app, config, registry, pipeline, render, json_body, md_html, tr
         except (TypeError, ValueError):
             return problem("费用上限需要在 0–50 美元之间。")
         params.update(link)
+        if tkey == "deep":
+            try:
+                medical_budget.reserve_read(registry, config)
+            except ValueError as exc:
+                return problem(exc)
         rid = store.create_run(registry, tkey, title, goal, params, cap, est["usd"])
         chat.append(path, {"role": "user", "content": text, "at": now_iso(), "squad_to": rid},
                     {"role": "squad", "run_id": rid, "content": "", "at": now_iso()})

@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}{{ _("题录核验") }} · Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-identity.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+{% set labels = {
+  "repairable": _("可修复"), "conflict": _("需人工核对"), "stale": _("需重新核验"),
+  "unavailable": _("未能核验"), "unchecked": _("尚未核验"), "no_pmid": _("无有效 PMID"), "matched": _("一致")
+} %}
+{% set reasons = {
+  "repairable": _("当前记录与 PubMed 主记录有差异，可在确认后修复。"),
+  "conflict": _("无法安全替换标识符，请对照原文核对。"),
+  "stale": _("候选记录已变化，请重新核验。"),
+  "unavailable": _("未取得可用的 PubMed 记录，请稍后重试。"),
+  "unchecked": _("尚未与 PubMed 主记录比对。"),
+  "no_pmid": _("缺少有效的 PMID，无法按编号核验。"),
+  "matched": _("核验未发现需要修复的差异。")
+} %}
+<div id="medical-identity">
+  <header class="tr-head">
+    <h1>{{ _("题录核验") }}</h1><span class="grow"></span>
+    <a class="ghost-btn" href="/tracking">{{ _("新文献") }}</a>
+  </header>
+  <section class="mi-tools">
+    <p>{{ _("打开此页只读取本机记录。核验时通过 PubMed EFetch 查询已有候选的 PMID，只保存核验结果，不重新检索或评分。") }}</p>
+    <div class="row">
+      {% if total > counts.no_pmid %}
+        <button type="button" id="mi-verify" data-action="verify"
+                data-confirm="{{ _('向 PubMed 发送全部候选中的有效 PMID 核验题录？本次不会改动候选。') }}">{{ _("核验全部 PMID") }}</button>
+      {% endif %}
+      {% if token %}
+        <button type="button" class="secondary" id="mi-apply" data-action="apply" data-token="{{ token }}"
+                data-confirm="{{ _('确认修复标为「可修复」的全部 {n} 篇候选？将先备份本机数据库，再更新相关标识符和链接。', n=counts.repairable) }}">
+          {{ _("修复 {n} 篇候选", n=counts.repairable) }}
+        </button>
+      {% elif counts.repairable %}
+        <a href="?status=repairable">{{ _("查看全部可修复记录") }} ({{ counts.repairable }})</a>
+      {% endif %}
+      {% if batch %}
+        <button type="button" class="ghost" id="mi-rollback" data-action="rollback" data-batch="{{ batch }}"
+                data-confirm="{{ _('确认撤销第 {n} 批修复，恢复该批候选原来的标识符和链接？', n=batch) }}">
+          {{ _("撤销最近修复（第 {n} 批）", n=batch) }}
+        </button>
+      {% endif %}
+      <span id="mi-status" role="status" class="small"></span>
+    </div>
+    <p class="muted small">{{ _("修复前会在本机备份数据库。仅更新可修复候选的 DOI、文章链接和 PMC 链接，保留其他全文链接、已收录论文和评分。") }}</p>
+  </section>
+  <nav class="tr-tabs" aria-label="{{ _('题录核验') }}">
+    <a class="tr-tab {{ 'on' if not status }}" href="/tracking/identity" {{ 'aria-current=page' if not status }}>{{ _("全部候选") }}<i>{{ total }}</i></a>
+    {% for key in order %}
+      <a class="tr-tab {{ 'on' if status == key }}" href="?status={{ key }}" {{ 'aria-current=page' if status == key }}>{{ labels[key] }}<i>{{ counts[key] }}</i></a>
+    {% endfor %}
+  </nav>
+  {% for r in rows %}
+  <article class="mi-record" id="mi-{{ r.id }}" data-status="{{ r.status }}">
+    <div class="mi-title">
+      <h2><a href="/tracking?candidate={{ r.id }}#cand-{{ r.id }}">{{ r.title or '—' }}</a></h2>
+      {% if r.pmid and r.pmid.isascii() and r.pmid.isdecimal() and not r.pmid.startswith('0') and r.pmid|length <= 16 %}
+        <a class="small" href="https://pubmed.ncbi.nlm.nih.gov/{{ r.pmid }}/" target="_blank" rel="noopener noreferrer">PMID {{ r.pmid }} ↗</a>
+      {% else %}<span class="small muted">PMID {{ r.pmid or '—' }}</span>{% endif %}
+    </div>
+    <div class="mi-data">
+      {% set prior = r.status in ('stale', 'unavailable', 'no_pmid') and (r.primary_doi or r.primary_pmc) %}
+      {% set primary = _("此前的 PubMed 主记录") if prior else _("PubMed 主记录") %}
+      {% for label,doi,pmc in [(_("当前记录"),r.doi,r.pmc), (primary,r.primary_doi,r.primary_pmc)] %}
+      <div>
+        <strong>{{ label }}</strong>
+        <div><span class="muted">DOI</span> {{ doi or '—' }}</div>
+        <div><span class="muted">PMCID</span> {{ pmc or '—' }}</div>
+      </div>
+      {% endfor %}
+      <div>
+        <strong class="mi-state">{{ labels[r.status] }}</strong>
+        <div>{{ reasons[r.status] }}</div>
+        {% if r.checked_at %}<time class="muted" datetime="{{ r.checked_at }}">{{ r.checked_at[:16]|replace('T', ' ') }} UTC</time>{% endif %}
+      </div>
+    </div>
+  </article>
+  {% else %}<p class="ev-empty">{{ _("没有符合当前条件的文献。") if total else _("暂无候选文献。") }}</p>{% endfor %}
+  {% if offset or more %}
+  <nav class="row" aria-label="{{ _('新文献分页') }}">
+    {% if offset %}<a class="ghost-btn" href="?status={{ status }}&amp;offset={{ [0,offset-size]|max }}">{{ _("上一页") }}</a>{% endif %}
+    {% if more %}<a class="ghost-btn" href="?status={{ status }}&amp;offset={{ offset+size }}">{{ _("下一页") }}</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-identity.js?v={{ static_v }}"></script>{% endblock %}

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 
 from . import search
 from .i18n import L
@@ -173,18 +174,44 @@ def _is_reference_list(body: str) -> bool:
     return len(re.findall(r"et al\.|doi\.org|\bdoi:", body, re.I)) > 14
 
 
-def _matched(body: str, terms: list[str]) -> list[str]:
-    low = body.lower()
-    return [t for t in terms if t.lower() in low]
+@lru_cache(maxsize=512)
+def _term_pattern(term: str) -> re.Pattern:
+    # Keep free-form stems and CJK phrases intact. Enforce boundaries for the
+    # overlapping disease names, including para-thyroid and common plurals.
+    expr = re.escape(term)
+    if term.lower().startswith(("thyroid", "parathyroid", "seer")):
+        # A broad parathyroid watch also covers its common disorders and surgery.
+        if term.lower() == "parathyroid":
+            expr = r"(?:(?:hyper|hypo)parathyroidism|parathyroid(?:ectom(?:y|ies))?)"
+        if term.lower() == "thyroidectomy":
+            expr = r"(?:hemi)?thyroidectom(?:y|ies)"
+        if term.lower().startswith("thyroid"):
+            expr = r"(?<!para[-‐‑– ])" + expr
+        expr = r"(?<![a-z0-9])" + expr + r"(?:s)?(?![a-z0-9])"
+    return re.compile(expr, re.I)
+
+
+def matched_terms(body: str, terms: list[str]) -> list[str]:
+    return [t for t in terms if _term_pattern(t).search(body)]
+
+
+def wrong_organ(terms, matches, bodies):
+    """Shared method/registry terms alone cannot validate a parathyroid-only paper."""
+    def thyroid_term(t):
+        return bool(re.search(r"\bthyroid", t, re.I))
+
+    return (any(map(thyroid_term, terms)) and not any("parathyroid" in t.lower() for t in terms)
+            and not any(map(thyroid_term, matches))
+            and any(re.search(r"para[-‐‑– ]?thyroid", body, re.I) for body in bodies))
 
 
 def _best_snippet(body: str, terms: list[str], width: int = 160) -> str:
     """The window of the page where most different terms occur close together."""
-    low, best, best_n = body.lower(), 0, -1
-    spots = sorted(m.start() for t in terms for m in re.finditer(re.escape(t.lower()), low))
+    best, best_n = 0, -1
+    spots = sorted(m.start() for t in terms for m in _term_pattern(t).finditer(body))
     for s in spots[:400]:
-        window = low[max(0, s - width): s + width * 2]
-        n = sum(1 for t in terms if t.lower() in window)
+        start, end = max(0, s - width), s + width * 2
+        n = sum(bool(_term_pattern(t).search(body, start, end)) for t in terms)
         if n > best_n:
             best, best_n = s, n
     start = max(0, best - width)
@@ -200,14 +227,18 @@ def score_paper(registry: Registry, paper_id: int, terms: list[str]) -> dict | N
     rows = search.search(registry, "", kinds={"page", "card"}, paper_ids=[paper_id], limit=400, any_term=True,
                          terms=terms)
     need = min(2, len(terms))
-    pages, card = [], []
+    pages, card, bodies, seen = [], [], [], set()
     for r in rows:
-        m = _matched(r["body"], terms)
+        if r["kind"] != "card" and r["page"] and r["page"] > 1 and _is_reference_list(r["body"]):
+            continue
+        bodies.append(r["body"])
+        m = matched_terms(r["body"], terms)
+        seen.update(m)
         if r["kind"] == "card":
             card = m
-        elif len(m) >= need and not (r["page"] and r["page"] > 1 and _is_reference_list(r["body"])):
+        elif len(m) >= need:
             pages.append({"page": int(r["page"]), "terms": m, "snippet": _best_snippet(r["body"], m)})
-    if not pages:
+    if not pages or wrong_organ(terms, seen, bodies):
         return None
     pages.sort(key=lambda p: (-len(p["terms"]), p["page"]))
     matched = sorted({t for p in pages for t in p["terms"]} | set(card), key=terms.index)

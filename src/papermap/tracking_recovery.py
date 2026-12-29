@@ -79,8 +79,9 @@ def coverage(registry):
 
 def record_error(registry, watch_id, name, reason):
     registry.execute(
-        "INSERT INTO track_cursors(watch_id, source, last_run_at, last_error) VALUES (?,?,?,?) "
-        "ON CONFLICT(watch_id, source) DO UPDATE SET last_run_at=excluded.last_run_at, last_error=excluded.last_error",
+        "INSERT INTO track_cursors(watch_id, source, last_run_at, last_error, failures) VALUES (?,?,?,?,1) "
+        "ON CONFLICT(watch_id, source) DO UPDATE SET last_run_at=excluded.last_run_at, last_error=excluded.last_error, "
+        "failures=max(failures, last_error IS NOT NULL)+1",
         (watch_id, name, now_iso(), reason))
 
 
@@ -92,7 +93,7 @@ def record_success(registry, watch, name, today, n_new):
         db.execute(
             "INSERT INTO track_cursors(watch_id, source, last_success, last_run_at, last_error, last_found) "
             "VALUES (?,?,?,?,NULL,?) ON CONFLICT(watch_id, source) DO UPDATE SET last_success=excluded.last_success, "
-            "last_run_at=excluded.last_run_at, last_error=NULL, last_found=excluded.last_found",
+            "last_run_at=excluded.last_run_at, last_error=NULL, failures=0, last_found=excluded.last_found",
             (watch["id"], name, today.isoformat(), now_iso(), n_new))
         if name == "europepmc":
             db.execute("INSERT OR REPLACE INTO track_state(key, value) VALUES (?,?)",

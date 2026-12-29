@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 from papermap import evidence, gaps, tracking
 from papermap.registry import now_iso
-from .conftest import OWN_DOI
+from .conftest import OWN_DOI, make_pdf
 from .test_reader import client
 from .test_web import _token
 
@@ -32,9 +32,9 @@ def setup(config, registry, pdfs, monkeypatch):
     registry.update_paper(pid, openalex_id="W100")
     qid = evidence.create_question(registry, "成纤维细胞小生境？")
     gaps.add_gap(registry, qid, "空间证据", ["Visium", "fibroblast niche"])
-    new = rec("10.1/new", "Fibroblast niche mapped with Visium in liver cancer", refs=["W100"],
+    new = rec("10.1234/new", "Fibroblast niche mapped with Visium in liver cancer", refs=["W100"],
               abstract="We used Visium to map the fibroblast niche.", oa=["https://x/a.pdf"], oa_id="W200")
-    same_from_b = rec("10.1/NEW", "Fibroblast niche mapped with Visium in liver cancer", pmid="999")
+    same_from_b = rec("10.1234/NEW", "Fibroblast niche mapped with Visium in liver cancer", pmid="999")
     own = rec(OWN_DOI, "already in the library")
     a = StubSource("openalex", {"cites": [new, own], "gap": [new]})
     b = StubSource("pubmed", {"gap": [same_from_b, rec("10.1/other", "An unrelated topic entirely")]})
@@ -49,7 +49,7 @@ def test_one_candidate_with_reasons_and_catch_up(config, registry, pdfs, monkeyp
     cands = tracking.candidates(registry)
     assert len(cands) == 2  # the same DOI from two sources is one candidate; the library paper is none
     top = cands[0]
-    assert top["doi"] == "10.1/new" and top["pmid"] == "999" and set(top["sources"]) == {"OpenAlex", "PubMed"}
+    assert top["doi"] == "10.1234/new" and top["pmid"] == "999" and set(top["sources"]) == {"OpenAlex", "PubMed"}
     kinds = {r["kind"] for r in top["reasons"]}
     assert {"cites", "gapmatch"} <= kinds and top["reasons"][0]["papers"][0]["id"] == pid
     assert top["score"] > cands[1]["score"]
@@ -95,15 +95,14 @@ def test_take_in_and_decisions(config, registry, pdfs, monkeypatch):
         got.append(url)
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(pdfs["paper"].read_bytes())  # stands in for the downloaded open-access PDF
-        return dest
+        return make_pdf(dest, ["#Fibroblast niche mapped with Visium in liver cancer\nDOI: 10.1234/new"])
 
     monkeypatch.setattr(tracking, "_download", fake_download)
     monkeypatch.setattr(tracking, "_import_then_sync", lambda pipeline, path: tracking.sync_library(pipeline.registry))
     r = take_via_page(c, tok, cid)
     assert r["ok"] and r["downloaded"] and got == ["https://x/a.pdf"]
     # once the paper with that DOI is in the library, the candidate is marked as taken in
-    registry.execute("INSERT INTO paper_dois(paper_id, doi, kind) VALUES (?, '10.1/new', 'published')", (pid,))
+    registry.execute("INSERT INTO paper_dois(paper_id, doi, kind) VALUES (?, '10.1234/new', 'published')", (pid,))
     tracking.sync_library(registry)
     assert registry.one("SELECT status, paper_id FROM track_candidates WHERE id=?", (cid,))["paper_id"] == pid
     # no open-access copy: the paper still comes in, waiting for its PDF (nothing generated, no model call)

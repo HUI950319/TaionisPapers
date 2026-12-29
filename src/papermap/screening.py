@@ -2,7 +2,7 @@
 
 A lens describes what the researcher is working on: either one research project (its goal, research
 questions with their current judgment, open evidence gaps and a few of its papers) or a description
-plus keywords. The model reads only titles and abstracts of candidates, 30 per call, and gives each a
+plus keywords. The model reads titles and abstracts of candidates, up to 30 per call, and gives each a
 0-10 score for this lens, one sentence why and, for a project, which research question it touches.
 The researcher's recent decisions on the page (taken in / not interested) go along as examples.
 
@@ -19,8 +19,11 @@ import math
 import re
 import sqlite3
 import threading
+import time
+from collections import deque
+from dataclasses import dataclass
 
-from . import i18n, medical_screening
+from . import i18n, medical_budget, medical_screening
 from .i18n import L
 from .registry import Registry, now_iso
 
@@ -28,6 +31,7 @@ log = logging.getLogger(__name__)
 
 PROMPT_VERSION = "screen_v2"
 BATCH = 30
+BATCH_CHARS = 24_000
 SHORTLIST_SIZE = 5
 SHORTLIST_MIN = 6
 ACTIVE = ("new", "later")  # candidates waiting for a decision
@@ -62,6 +66,14 @@ CREATE INDEX IF NOT EXISTS track_lens_scores_signature ON track_lens_scores(lens
 CREATE INDEX IF NOT EXISTS track_lens_scores_cand ON track_lens_scores(candidate_id);
 CREATE INDEX IF NOT EXISTS track_lens_top ON track_lens_scores(lens_id, sig, score DESC, candidate_id)
     WHERE score BETWEEN 6 AND 10 AND trim(reason)<>'';
+CREATE TABLE IF NOT EXISTS track_screen_jobs (
+    lens_id INTEGER PRIMARY KEY REFERENCES track_lenses(id) ON DELETE CASCADE,
+    sig TEXT NOT NULL,
+    ids TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    due REAL NOT NULL
+);
 """
 
 
@@ -165,6 +177,7 @@ def save_lens(registry: Registry, body: dict, lens_id: int | None = None) -> int
 def delete_lens(registry: Registry, lens_id: int) -> None:
     ensure_schema(registry)
     with registry._lock, registry.conn:  # noqa: SLF001
+        registry.conn.execute("DELETE FROM track_state WHERE key=?", (f"screen_last_old:{lens_id}",))
         registry.conn.execute("DELETE FROM track_lens_scores WHERE lens_id=?", (lens_id,))
         registry.conn.execute("DELETE FROM track_lenses WHERE id=?", (lens_id,))
 
@@ -277,12 +290,61 @@ def pending_ids(registry: Registry, lens: dict, limit: int | None = None, *, sta
     rows = registry.query(
         f"SELECT c.id FROM track_candidates c LEFT JOIN track_lens_scores s ON s.candidate_id=c.id AND s.lens_id=? "
         f"AND s.sig=? WHERE c.status IN ({','.join('?' * len(statuses))}) AND s.candidate_id IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM track_medical_reviews h WHERE h.lens_id=? AND h.candidate_id=c.id) "
         "ORDER BY " + ("c.created_at DESC, c.id DESC" if newest else "c.score DESC, c.created_at DESC, c.id DESC") + (" LIMIT ?" if limit else ""),
-        (lens["id"], sig, *statuses, *([limit] if limit else [])))
+        (lens["id"], sig, *statuses, lens["id"], *([limit] if limit else [])))
     return [r["id"] for r in rows]
 
 
-def estimate(pipeline, n: int) -> dict:
+def _auto_ids(registry, lid, sig, ids=None, *, backlog=False, limit=-1):
+    """Only untouched new papers. Use the same check for planning, sending and saving."""
+    subset = ""
+    params = {"lens": lid, "sig": sig, "limit": limit}
+    if ids is not None:
+        subset = f"AND c.id {'NOT IN' if backlog else 'IN'} (SELECT value FROM json_each(:ids))"
+        params["ids"] = json.dumps(list(ids))
+    order = "ASC" if backlog else "DESC"
+    return [r["id"] for r in registry.query(f"""
+        SELECT c.id FROM track_candidates c WHERE c.status='new' {subset}
+        AND NOT EXISTS (SELECT 1 FROM track_lens_scores s WHERE s.lens_id=:lens
+                        AND s.candidate_id=c.id AND s.sig=:sig)
+        AND NOT EXISTS (SELECT 1 FROM track_medical_reviews h WHERE h.lens_id=:lens AND h.candidate_id=c.id)
+        ORDER BY c.created_at {order}, c.id {order} LIMIT :limit""", params)]
+
+
+@dataclass
+class _AutoBatch:
+    ids: list[int]
+    limited: bool = False
+    backlog_first: bool | None = None  # None leaves the daily rotation untouched.
+    attempts: int = 0
+    sig: str = ""
+    manual: bool = False
+
+
+def candidate_batches(rows):
+    """Bound each request by count and length. A long abstract gets a call of its own."""
+    chunk, size = [], 0
+    for row in rows:
+        length = len(row["title"]) + len(row["abstract"] or "") + len(row["journal"] or "") + 40
+        if chunk and (len(chunk) == BATCH or size + length > BATCH_CHARS):
+            yield chunk
+            chunk, size = [], 0
+        chunk.append(row)
+        size += length
+    if chunk:
+        yield chunk
+
+
+def _candidates(registry, ids):
+    # Preserve the selection order, especially when the daily limit covers only part of the batch.
+    for i in range(0, len(ids), BATCH):
+        yield from registry.query(
+            """SELECT c.id,c.title,c.abstract,c.journal,c.year FROM json_each(?) j
+               JOIN track_candidates c ON c.id=j.value ORDER BY j.key""", (json.dumps(ids[i:i + BATCH]),))
+
+
+def estimate(pipeline, n: int, *, lens=None) -> dict:
     from .llm import compute_cost
 
     din, dout = TOKENS_PER_CALL
@@ -292,6 +354,9 @@ def estimate(pipeline, n: int) -> dict:
         din, dout = int(row["i"]), int(row["o"])
     eff = _eff(pipeline) or pipeline.config.effective_llm()
     calls = -(-n // BATCH) if n else 0
+    if n and lens is not None:
+        ids = pending_ids(pipeline.registry, lens, n)
+        calls = sum(1 for _ in candidate_batches(_candidates(pipeline.registry, ids)))
     subscription = eff.get("billing") == "subscription"
     per = 0.0 if subscription else compute_cost(dict(eff, peak_schedule="none"), din, dout)
     return {"candidates": n, "calls": calls, "cost": per * calls, "subscription": subscription,
@@ -300,33 +365,60 @@ def estimate(pipeline, n: int) -> dict:
 
 
 def score(pipeline, lens_id: int, ids: list[int], should_stop=lambda: False, progress=lambda n: None,
-          *, medical=False) -> int:
-    """Score candidates under one lens, BATCH per call. Raises BudgetExceeded / LLM errors to the caller."""
-    from . import i18n
-
+          *, medical=False, only_missing=False, protect_existing=False, on_limit=lambda: None, _auto=None) -> int:
+    """Score under one lens or fill evidence without asking the model for a score."""
     registry = pipeline.registry
     lens = get(registry, lens_id)
     if lens is None:
         raise ValueError("这个视角不存在。")
     text, qmap = profile(registry, lens)
     sig = signature(registry, lens, pipeline.config)
+    if _auto and _auto.sig and _auto.sig != sig:
+        raise ValueError("筛选视角已变化，请刷新后再试。")
     language = i18n.content_language(pipeline.config)
-    ex = examples(registry)
-    scope = medical_screening.mode(registry, lens) or ("general" if medical else "")
-    system = SYSTEM.replace("{lang}", i18n.prose_language(pipeline.config)) + medical_screening.prompt(scope)
+    scope = medical_screening.mode(registry, lens) or ("general" if medical or only_missing else "")
+    protect_existing = protect_existing or only_missing or _auto is not None
+
+    def eligible(cids):
+        current = get(registry, lens_id)
+        if not current or signature(registry, current, pipeline.config) != sig:
+            raise ValueError("筛选视角已变化，请刷新后再试。")
+        if _auto is not None:
+            return _auto_ids(registry, lens_id, sig, cids)
+        return medical_screening.request_ids(registry, lens_id, sig, cids, only_missing=only_missing)
+
+    if only_missing:
+        system = ('Extract medical evidence only. Do not score the candidates. Return JSON '
+                  '{"ranks": [{"id":"C12","design":"unknown","design_quote":"","confidence":"low"}]} '
+                  'with one entry per supplied candidate.')
+        prefix = ""
+        ids = medical_screening.request_ids(registry, lens_id, sig, ids, only_missing=True)
+    else:
+        system = SYSTEM.replace("{lang}", i18n.prose_language(pipeline.config))
+        ex = examples(registry)
+        prefix = "LENS:\n" + text + ("\n\n" + ex if ex else "") + "\n\n"
+    system += medical_screening.prompt(scope)
     eff = _eff(pipeline)
     done = 0
-    for i in range(0, len(ids), BATCH):
+    backlog_first = _auto.backlog_first if _auto else None
+    for chunk in candidate_batches(_candidates(registry, ids)):
         if should_stop():
             break
-        chunk = registry.query(
-            f"SELECT id, title, abstract, journal, year FROM track_candidates WHERE id IN ({','.join('?' * len(ids[i:i + BATCH]))})",
-            tuple(ids[i:i + BATCH]))
-        if not chunk:
-            continue
+        if protect_existing:
+            pending = eligible([r["id"] for r in chunk])
+            chunk = [r for r in chunk if r["id"] in pending]
+            if not chunk:
+                continue
+        allowed = medical_budget.reserve(registry, pipeline.config, "review", len(chunk))
+        limited = allowed < len(chunk)
+        if limited:
+            on_limit()
+            if not allowed:
+                break
+            chunk = chunk[:allowed]
         refs = {f"C{r['id']}": r for r in chunk}
         items = "\n\n".join(f"[C{r['id']}] {r['title']} ({r['journal'] or ''} {r['year'] or ''})\n"
-                            f"{(r['abstract'] or '(no abstract)')[:900]}" for r in chunk)
+                            f"{r['abstract'] or '(no abstract)'}" for r in chunk)
 
         def validate(data, refs=refs):
             rows = data.get("ranks") if isinstance(data, dict) else None
@@ -337,43 +429,71 @@ def score(pipeline, lens_id: int, ids: list[int], should_stop=lambda: False, pro
                 if not isinstance(row, dict):
                     return ["Each rank must be an object."]
                 cid, value, reason = row.get("id"), row.get("score"), row.get("reason")
-                if (not isinstance(cid, str) or cid not in refs or cid in seen or type(value) not in (int,float)
+                if not isinstance(cid, str) or cid not in refs or cid in seen:
+                    return ["Return every candidate id exactly once."]
+                seen.add(cid)
+                if only_missing:
+                    continue
+                if (type(value) not in (int,float)
                         or not math.isfinite(value) or not 0 <= value <= 10 or not isinstance(reason,str) or not reason.strip()):
                     return ["Each candidate needs its own id, a 0-10 score and a reason."]
                 if language in ("zh","zh-TW","bilingual") and not re.search(r"[\u3400-\u9fff]",reason):
                     return ["Write each scoring explanation in the requested Chinese language, retaining technical names."]
-                seen.add(cid)
             return []
 
-        user = "LENS:\n" + text + ("\n\n" + ex if ex else "") + "\n\nCANDIDATES:\n" + items
+        user = prefix + "CANDIDATES:\n" + items
         kwargs = {"eff": eff} if eff else {}
         try:
             res = pipeline.llm.chat_json(system, user, validate, purpose="tracking_screen",
                                          max_tokens=8000 if scope else 4000, **kwargs)
         except Exception as exc:
-            medical_screening.failed(registry, lens_id, sig, chunk, exc)
+            if _auto is not None:
+                pending = eligible([r["id"] for r in chunk])
+                chunk = [r for r in chunk if r["id"] in pending]
+            medical_screening.failed(registry, lens_id, sig, chunk, exc, only_missing=only_missing,
+                                     protect_existing=protect_existing)
             raise
+        finally:
+            if backlog_first is not None:
+                # Count attempted turns, including failed calls. Merely planning cannot move the cursor.
+                with registry.transaction() as db:
+                    db.executemany("INSERT OR REPLACE INTO track_state(key,value) VALUES(?,?)", [
+                        ("screen_last_lens", str(lens_id)),
+                        (f"screen_last_old:{lens_id}", "1" if backlog_first else "0")])
+                backlog_first = None
         now = now_iso()
-        with registry._lock, registry.conn:  # noqa: SLF001
+        with registry.transaction():
             # A lens can be deleted or old candidates pruned while the model is running.
             if not registry.conn.execute("SELECT 1 FROM track_lenses WHERE id=?", (lens_id,)).fetchone():
                 break
-            surviving = {r[0] for r in registry.conn.execute(
-                "SELECT id FROM track_candidates WHERE id IN (SELECT value FROM json_each(?))",
-                (json.dumps([c["id"] for c in chunk]),))}
+            current_ids = [c["id"] for c in chunk]
+            if protect_existing:
+                surviving = eligible(current_ids)
+                if only_missing:
+                    current = registry.query("SELECT id,title,abstract FROM track_candidates "
+                                             "WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(surviving),))
+                    surviving = {r["id"] for r in current
+                                 if all(r[k] == refs[f"C{r['id']}"][k] for k in ("title", "abstract"))}
+            else:
+                surviving = {r[0] for r in registry.conn.execute(
+                    "SELECT id FROM track_candidates WHERE id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(current_ids),))}
             for x in res.data["ranks"]:
                 q = str(x.get("question") or "").strip()
                 candidate = refs[x["id"]]
                 if candidate["id"] not in surviving:
                     continue
-                registry.conn.execute(
-                    "INSERT OR REPLACE INTO track_lens_scores(lens_id, candidate_id, score, reason, matched, sig, scored_at) "
-                    "VALUES (?,?,?,?,?,?,?)",
-                    (lens_id, candidate["id"], max(0.0, min(10.0, float(x["score"]))), str(x.get("reason") or "")[:300],
-                     qmap.get(q, "")[:200], sig, now))
+                if not only_missing:
+                    registry.conn.execute(
+                        "INSERT OR REPLACE INTO track_lens_scores(lens_id, candidate_id, score, reason, matched, sig, scored_at) "
+                        "VALUES (?,?,?,?,?,?,?)",
+                        (lens_id, candidate["id"], max(0.0, min(10.0, float(x["score"]))), str(x.get("reason") or "")[:300],
+                         qmap.get(q, "")[:200], sig, now))
                 medical_screening.record(registry.conn, lens_id, sig, candidate, x, scope, now)
-        done += len(res.data["ranks"])
+        done += len(surviving)
         progress(done)
+        if limited:
+            break
     return done
 
 
@@ -387,8 +507,67 @@ def status(lens_id: int) -> dict:
         return dict(_runs.get(lens_id) or {"running": False})
 
 
+_RETRY_DELAYS = (120, 600)
+_TRANSIENT = re.compile(r"server_is_overloaded|overload|rate.limit|timed? ?out|temporarily unavailable|"
+                        r"\b(?:429|502|503|504)\b|超时|过载|繁忙|连接中断", re.I)
+
+
+def _checkpoint(registry, lid, sig, batch, st):
+    # Each successful chunk already committed its results. The IDs are a ceiling,
+    # never a command to grade those same rows again.
+    state, due, attempts = "", 0, batch.attempts
+    if st["stop"]:
+        state = "paused"
+    elif st["error"]:
+        state = "failed"
+        if attempts < len(_RETRY_DELAYS) and _TRANSIENT.search(st["error"]):
+            state = "waiting"
+            due = time.time() + _RETRY_DELAYS[attempts]
+            attempts += 1
+    elif st.get("limited") and st["done"] < st["total"]:
+        state = "limited"
+    if not state:
+        registry.execute("DELETE FROM track_screen_jobs WHERE lens_id=? AND sig=?", (lid, sig))
+        return
+    registry.execute("UPDATE track_screen_jobs SET state=?,attempts=?,due=? WHERE lens_id=? AND sig=?",
+                     (state, attempts, due, lid, sig))
+
+
+def resume_due(pipeline, *, now=None):
+    """Recover a stopped process or a transient outage, without invoking any source."""
+    registry, config = pipeline.registry, pipeline.config
+    prefs = settings(config)
+    if not (prefs["enabled"] and prefs["auto"] and config.raw.get("tracking", {}).get("enabled", True)):
+        return 0
+    ensure_schema(registry)
+    rows = registry.query("SELECT * FROM track_screen_jobs WHERE state IN ('queued','waiting','running') AND due<=? "
+                          "ORDER BY due,lens_id", (time.time() if now is None else now,))
+    if not rows or not config.model_ready():
+        return 0
+    current = {v["id"]: v for v in lenses(registry, config, with_pending=False) if not v["broken"]}
+    for row in rows:
+        lid = row["lens_id"]
+        with _runs_lock:
+            if any(run["running"] for run in _runs.values()):
+                return 0
+            latest = registry.one("SELECT * FROM track_screen_jobs WHERE lens_id=?", (lid,))
+            if not latest or tuple(latest) != tuple(row):
+                continue
+            if current.get(lid, {}).get("sig") != row["sig"]:
+                registry.execute("DELETE FROM track_screen_jobs WHERE lens_id=?", (lid,))
+                continue
+            ids = _auto_ids(registry, lid, row["sig"], json.loads(row["ids"]))
+            if not ids:
+                registry.execute("DELETE FROM track_screen_jobs WHERE lens_id=?", (lid,))
+                continue
+            batch = _AutoBatch(ids, attempts=row["attempts"], sig=row["sig"])
+            start(pipeline, lid, len(ids), _auto=batch)
+            return 1  # serialize recovery requests over successive scheduler ticks
+    return 0
+
+
 def start(pipeline, lens_id: int, n: int, *, statuses=ACTIVE, newest=False, discovered=None, wait=False,
-          medical_ids=None) -> dict:
+          medical_ids=None, only_missing=False, _auto=None) -> dict:
     lens = get(pipeline.registry, lens_id)
     if lens is None:
         raise ValueError("这个视角不存在。")
@@ -403,20 +582,38 @@ def start(pipeline, lens_id: int, n: int, *, statuses=ACTIVE, newest=False, disc
                 return {"ok": True, "done": 0, "total": 0}
         if (_runs.get(lens_id) or {}).get("running"):
             return {"ok": True, "already": True}
-        if medical_ids is None:
+        if _auto is not None:
+            if _auto.sig and _auto.sig != lens["sig"]:
+                raise ValueError("筛选视角已变化，请刷新后再试。")
+            if not _auto.manual and pipeline.registry.one(
+                    "SELECT 1 FROM track_screen_jobs WHERE lens_id=? AND sig=? AND state='paused'",
+                    (lens_id, lens["sig"])):
+                return {"ok": True, "done": 0, "total": 0}
+            ids = _auto_ids(pipeline.registry, lens_id, lens["sig"], _auto.ids) if _auto.ids else []
+            eligible = set(ids)
+            ids = [cid for cid in _auto.ids if cid in eligible]
+        elif medical_ids is None:
             ids = pending_ids(pipeline.registry, lens, n if n > 0 else None, statuses=statuses, newest=newest)
         else:
-            # An explicit review-page request may include older scores without supporting quotes.
-            seer = medical_screening.mode(pipeline.registry, lens) == "seer"
-            ids = [r["id"] for r in pipeline.registry.query(
-                """SELECT c.id FROM track_candidates c WHERE c.status IN ('new','later')
-                   AND c.id IN (SELECT value FROM json_each(?))
-                   AND NOT EXISTS (SELECT 1 FROM track_medical_reviews h WHERE h.lens_id=?
-                       AND h.candidate_id=c.id AND (NOT ? OR h.seer_use!=''))""",
-                (json.dumps(medical_ids), lens_id, seer))]
+            ids = medical_screening.request_ids(pipeline.registry, lens_id, lens["sig"], medical_ids,
+                                                only_missing=only_missing)
         if discovered is not None:
             ids = [cid for cid in ids if cid in discovered]
-        st = _runs[lens_id] = {"running": True, "done": 0, "total": len(ids), "error": "", "stop": False}
+        # Persist the approved set, including scores requested from the legacy UI.
+        # Only automatic, still-new candidates can be picked up by the scheduler.
+        checkpoint = _auto
+        if ids and not only_missing:
+            checkpoint = _auto or _AutoBatch(ids, manual=True, sig=lens["sig"])
+            pipeline.registry.execute(
+                "INSERT OR REPLACE INTO track_screen_jobs VALUES (?,?,?,'running',?,0)",
+                (lens_id, lens["sig"], json.dumps(ids), checkpoint.attempts))
+        elif not ids and _auto:
+            pipeline.registry.execute("DELETE FROM track_screen_jobs WHERE lens_id=? AND sig=? AND state='queued'",
+                                      (lens_id, lens["sig"]))
+        st = _runs[lens_id] = {"running": bool(ids), "done": 0, "total": len(ids), "error": "", "stop": False,
+                               "only_missing": only_missing}
+        if _auto and _auto.limited:
+            st["limited"] = True
 
     def work() -> None:
         task = pipeline.registry.activity.start("screen", f"/tracking?lens={lens_id}")
@@ -425,31 +622,40 @@ def start(pipeline, lens_id: int, n: int, *, statuses=ACTIVE, newest=False, disc
             st["done"] = k
             task.progress(k, len(ids))
 
+        def stopped():
+            prefs = settings(pipeline.config)
+            return st["stop"] or not prefs["enabled"] or (_auto is not None and not _auto.manual and not prefs["auto"])
+
         try:
             update(0)
-            score(pipeline, lens_id, ids, should_stop=lambda: st["stop"] or not settings(pipeline.config)["enabled"],
-                  progress=update, medical=medical_ids is not None)
+            score(pipeline, lens_id, ids, should_stop=stopped, _auto=_auto,
+                  progress=update, medical=medical_ids is not None, only_missing=only_missing,
+                  protect_existing=True, on_limit=lambda: st.update(limited=True))
         except Exception as exc:  # noqa: BLE001 - shown on the page
             st["error"] = str(exc)[:300]
             pipeline.registry.log("warning", f"AI screening stopped: {exc}")
         finally:
-            task.finish("error" if st["error"] else "stopped" if st["done"] < st["total"] else "done")
-            with _runs_lock:
-                st["running"] = False
-                _runs_lock.notify_all()
+            try:
+                if checkpoint is not None and ids:
+                    _checkpoint(pipeline.registry, lens_id, lens["sig"], checkpoint, st)
+                task.finish("error" if st["error"] else "stopped" if st["done"] < st["total"] else "done")
+            finally:
+                with _runs_lock:
+                    st["running"] = False
+                    _runs_lock.notify_all()
 
+    result = {"ok": True, "total": len(ids)}
     if wait:
-        work()
+        if ids:
+            work()
         if st["error"]:
             raise ValueError(st["error"])
-        return {"ok": True, "done": st["done"], "total": len(ids)}
-    if ids:
+        result["done"] = st["done"]
+    elif ids:
         threading.Thread(target=work, daemon=True, name=f"screen-{lens_id}").start()
-    else:
-        with _runs_lock:
-            st["running"] = False
-            _runs_lock.notify_all()
-    return {"ok": True, "total": len(ids)}
+    if wait and st.get("limited"):
+        result["limited"] = True
+    return result
 
 
 def stop(lens_id: int) -> None:
@@ -458,13 +664,113 @@ def stop(lens_id: int) -> None:
             _runs[lens_id]["stop"] = True
 
 
+def pause(registry, lens_id):
+    with _runs_lock:
+        stop(lens_id)
+        registry.execute("UPDATE track_screen_jobs SET state='paused',due=0 WHERE lens_id=?", (lens_id,))
+
+
+def resume_plan(pipeline, plan):
+    """Submit only approved pairs. Recheck the signature and IDs under the worker lock."""
+    started = 0
+    for lid, (sig, ids) in plan.items():
+        batch = _AutoBatch(ids, manual=True, sig=sig)
+        result = start(pipeline, lid, len(ids), _auto=batch)
+        started += result.get("total", 0)
+    return started
+
+
+def _automatic_batches(registry, config, views, discovered, *, daily):
+    """Share the remaining allowance by paper, then group the turns back into model batches."""
+    from . import tracking
+
+    cap = medical_budget.limits(config)["review"]
+    if cap is None:
+        # Reserve a bounded turn for old gaps even on days with new papers.
+        for lid, sig in views.items():
+            ids = _auto_ids(registry, lid, sig, discovered or None, limit=-1 if discovered else BATCH)
+            if daily and discovered:
+                old = _auto_ids(registry, lid, sig, discovered, backlog=True, limit=BATCH)
+                ids = old[:1] + ids + old[1:]
+            yield lid, _AutoBatch(ids)
+        return
+    if type(cap) is not int or cap < 0:
+        raise ValueError("请填写非负整数或留空。")
+    remaining = max(0, cap - medical_budget.summary(registry, config)["review"]["used"])
+    last = int(tracking._state(registry, "screen_last_lens") or 0)
+    fresh, old, turns = {}, {}, {}
+    # Look one past the allowance to distinguish "finished" from "limited".
+    limit = min(remaining, BATCH) + 1
+    for lid in sorted(views, key=lambda i: (i <= last, i)):
+        fresh[lid] = (_auto_ids(registry, lid, views[lid], discovered or None, limit=limit)
+                      if discovered or not daily else [])
+        old[lid] = (_auto_ids(registry, lid, views[lid], discovered or None, backlog=True, limit=limit)
+                    if daily else [])
+    waiting = deque(lid for lid in fresh if fresh[lid] or old[lid])
+    while waiting and remaining:
+        lid = waiting.popleft()
+        # Dispatch groups in order of their last turn. With 5 slots for A,B,C this ends on B.
+        turns[lid] = turns.pop(lid, 0) + 1
+        if turns[lid] < min(BATCH, len(fresh[lid]) + len(old[lid])):
+            waiting.append(lid)
+        remaining -= 1
+
+    # Make progress on both queues even if each lens gets just one turn on most days.
+    mixed = [lid for lid in turns if fresh[lid] and old[lid]]
+    prefer_old = {lid for lid in turns if old[lid] and (
+        not fresh[lid] or turns[lid] > 1 or tracking._state(registry, f"screen_last_old:{lid}") != "1")}
+    if mixed and sum(turns.values()) > 1:
+        if not prefer_old:
+            prefer_old.add(mixed[0])
+        if len(prefer_old) == len(turns) and all(turns[i] == 1 for i in mixed):
+            prefer_old.remove(mixed[-1])
+    # Enabling automatic screening starts workers in parallel. Only the last planned worker
+    # advances the cursor, so response times cannot reorder tomorrow's turns.
+    last_turn = next(reversed(turns), None)
+    for lid in views:
+        turns.setdefault(lid, 0)
+    for lid, n in turns.items():
+        backlog_first = lid in prefer_old
+        ids = old[lid][:1] + fresh[lid] + old[lid][1:] if backlog_first else fresh[lid] + old[lid]
+        yield lid, _AutoBatch(ids[:n], limited=not remaining and n < len(ids),
+                              backlog_first=backlog_first if daily or lid == last_turn else None)
+
+
+def _automatic(pipeline, discovered=None, *, daily=False, lens_id=None):
+    prefs = settings(pipeline.config)
+    if not (prefs["enabled"] and prefs["auto"]) or not pipeline.config.model_ready():
+        return 0
+    views = {v["id"]: v["sig"] for v in lenses(pipeline.registry, pipeline.config, with_pending=False)
+             if not v["broken"] and (not lens_id or lens_id == v["id"])}
+    for job in pipeline.registry.query("SELECT lens_id,sig,state FROM track_screen_jobs"):
+        if job["sig"] == views.get(job["lens_id"]) and job["state"] in ("paused", "queued", "waiting", "running"):
+            views.pop(job["lens_id"])
+    done, errors = 0, []
+    batches = list(_automatic_batches(pipeline.registry, pipeline.config, views, discovered, daily=daily))
+    if daily:
+        # Stopping in the first lens must not lose the subsequent lenses.
+        with _runs_lock, pipeline.registry.transaction() as db:
+            db.executemany(
+                "INSERT INTO track_screen_jobs VALUES (?,?,?,'queued',0,0) ON CONFLICT(lens_id) DO UPDATE SET "
+                "sig=excluded.sig,ids=excluded.ids,state='queued',attempts=0,due=0 "
+                "WHERE sig<>excluded.sig OR state IN ('failed','limited')",
+                [(lid, views[lid], json.dumps(batch.ids)) for lid, batch in batches
+                 if batch.ids and not status(lid)["running"]])
+    for lid, batch in batches:
+        batch.sig = views[lid]
+        try:
+            run = start(pipeline, lid, len(batch.ids), wait=daily, _auto=batch)
+            done += run.get("done", 0)
+        except ValueError as exc:
+            errors.append(f"#{lid} {exc}")
+    if errors:
+        raise ValueError(" / ".join(errors))
+    return done
+
+
 def start_round(pipeline, lens_id=None):
     """Kick off one fresh batch per selected topic, without pulling the historical backlog."""
-    if not pipeline.config.model_ready():
-        return
-    for lens in lenses(pipeline.registry, pipeline.config):
-        if not lens["broken"] and (not lens_id or lens_id == lens["id"]):
-            start(pipeline, lens["id"], BATCH, statuses=("new",), newest=True)
+    _automatic(pipeline, lens_id=lens_id)
 
 
 def apply_settings(pipeline, body):
@@ -476,16 +782,7 @@ def apply_settings(pipeline, body):
 
 
 def after_run(pipeline, discovered=None) -> int:
-    s = settings(pipeline.config)
-    if not (s["enabled"] and s["auto"]) or not pipeline.config.model_ready():
-        return 0
-    done = 0
-    for lens in lenses(pipeline.registry, pipeline.config):
-        if not lens["broken"]:
-            run = start(pipeline, lens["id"], 0 if discovered else BATCH, statuses=("new",),
-                        newest=True, discovered=discovered or None, wait=True)
-            done += run.get("done", 0)
-    return done
+    return _automatic(pipeline, discovered, daily=True)
 
 
 def paper_view(registry, config, paper_id):

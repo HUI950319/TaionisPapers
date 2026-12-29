@@ -1,0 +1,16 @@
+{% if not request.state.remote %}
+<section id="med-transfer" class="card med-audit">
+  <div class="row">
+    <h3 class="grow">{{ _("离线研究交接") }}</h3>
+    {% if audit.counts.confirmed %}
+    <a class="ghost-btn" id="med-transfer-download" href="/medical-matrix.zip?ids={{ ids }}{% if gaps.modifier %}&amp;modifier={{ gaps.modifier|urlencode }}{% endif %}" download="medical-matrix.zip">{{ _("下载交接包（ZIP）") }}</a>
+    {% endif %}
+  </div>
+  {% if audit.counts.confirmed %}
+  <p>{{ _("只收录当前 PDF 中已确认的结果，含页码、引文和方法核对表。") }}</p>
+  <div class="muted small">{{ _("解压后从 README.md 开始。可将任务说明交给 Codex，在 RStudio 核对数据，或查看 paper-pac 候选表和 Zotero 题录。下载不会运行脚本或写入文库。") }}</div>
+  {% else %}
+  <p class="muted small">{{ _("请先核对并确认至少一条当前 PDF 的结果。") }}</p>
+  {% endif %}
+</section>
+{% endif %}

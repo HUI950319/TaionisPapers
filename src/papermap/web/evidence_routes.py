@@ -36,7 +36,7 @@ def mount_evidence(app, config, registry, render, csrf_token, reader_pdf, llm):
         return row
 
     @app.get("/evidence", response_class=HTMLResponse)
-    def notebook(request: Request, question: int = 0, view: str = ""):
+    def notebook(request: Request, question: int = 0, view: str = "", gap_draft: str = ""):
         topics = evidence.questions(registry)
         selected = get_question(question) if question else (topics[0] if topics else None)
         comparing = view == "compare" and selected is not None
@@ -48,6 +48,7 @@ def mount_evidence(app, config, registry, render, csrf_token, reader_pdf, llm):
         all_fields = registry.query("SELECT id, slug, name_zh, axis FROM fields WHERE status='active' "
                                     "ORDER BY axis, sort_order, name_zh")
         return render(request, "evidence.html", questions=topics, selected=selected, entries=items,
+                      gap_draft=gap_draft.strip()[:300] if question and not request.state.remote else "",
                       comparison=comparison, dimensions=evidence.DIMENSIONS,
                       overlaps=evidence_links.overlap_groups(registry, selected["id"]) if comparing else [],
                       linked_fields=linked, all_fields=all_fields,

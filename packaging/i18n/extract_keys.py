@@ -22,7 +22,13 @@ py = ["src/papermap/web/app.py", "src/papermap/web/evidence_routes.py", "src/pap
       "src/papermap/figures.py", "src/papermap/i18n.py", "src/papermap/web/assistant_routes.py", "src/papermap/assistant/core.py",
       "src/papermap/assistant/cmd_open.py", "src/papermap/assistant/cmd_change.py",
       "src/papermap/assistant/cmd_costly.py", "src/papermap/assistant/batches.py",
-      "src/papermap/figspec.py"]
+      "src/papermap/figspec.py", "src/papermap/medical_periods.py"]
+for name in ("medical_triage", "medical_extract", "medical_manuscript"):
+    for f in (f"src/papermap/{name}.py", f"src/papermap/web/{name}_routes.py"):
+        for node in ast.walk(ast.parse(open(f, encoding="utf-8").read())):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("L", "ValueError")
+                    and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+                add(node.args[0].value, f)
 for f in py:
     for node in ast.walk(ast.parse(open(f, encoding="utf-8").read())):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 300 and "\n" not in node.value:

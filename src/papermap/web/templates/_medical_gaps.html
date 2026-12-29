@@ -1,0 +1,72 @@
+{% macro start_question(topic) %}
+  <div class="mg-links">
+    <a class="ghost-btn" href="/medical-research?topic={{ topic|urlencode }}">{{ _("预填专题调研") }}</a>
+    {% if questions %}
+    <form action="/evidence#gaps" method="get">
+      <input type="hidden" name="gap_draft" value="{{ topic }}">
+      <select name="question" aria-label="{{ _('研究问题') }}" required>
+        <option value="">{{ _("选择研究问题") }}</option>
+        {% for q in questions %}<option value="{{ q.id }}">{{ q.title }}</option>{% endfor %}
+      </select>
+      <button type="submit" class="small secondary">{{ _("预填证据缺口") }}</button>
+    </form>
+    {% endif %}
+  </div>
+{% endmacro %}
+<section class="card" id="matrix-gaps">
+  <div class="row">
+    <h3 class="grow">{{ _("选题与证据缺口") }}</h3>
+    <a class="ghost-btn" href="/medical-gaps.md?ids={{ ids }}&amp;modifier={{ gaps.modifier|urlencode }}" download>{{ _("下载 Markdown") }}</a>
+  </div>
+  <p class="small muted">{{ gaps.boundary }} {{ _("预填后可编辑，保存前不会新增记录。") }}</p>
+  {% if gaps.groups %}
+    <div class="mg-counts">
+      {% for key,n in gaps.counts.items() %}<div><b>{{ n }}</b>{{ test_labels[key] }}</div>{% endfor %}
+    </div>
+    <div class="mg-scope">
+      <b>{{ _("检索覆盖待核对") }}</b>
+      {% for p in gaps.plans %}
+        <p><a href="/medical-research?plan={{ p.id }}">{{ _("关联方案") }} #{{ p.id }} · {{ p.title }}</a><br>
+          {{ _("待复核或缺全文") }} {{ p.pending }}/{{ p.total }} · {{ _("失败批次") }} {{ p.failures }}</p>
+      {% else %}<p>{{ _("未找到标识符匹配的调研方案。") }}</p>{% endfor %}
+      {% if gaps.pairs %}
+        <a href="/medical-results?ids={{ ids }}#med-overlap">{{ _("SEER 跨论文结果配对") }} · {{ gaps.pairs }}</a>
+        {{ _("同一队列可有多个结果，时间交集不能确认患者重复。") }}
+      {% endif %}
+    </div>
+    {% for group in gaps.groups %}
+      <details class="mg-review" {% if loop.index <= 3 %}open{% endif %}>
+        <summary>{{ group.title }} · {{ _("论文") }} {{ group.papers }} · {{ _("结果行") }} {{ group.rows|length }}</summary>
+        <p>{{ group.step }}</p>
+        {% if group.missing %}
+        <p class="small"><b>{{ _("至少一行待补核") }}</b> · {% for key in group.missing %}{{ labels[key] }}{{ " / " if not loop.last }}{% endfor %}</p>
+        {% endif %}
+        {% if group.seer %}<p class="muted small">{{ gaps.seer_note }}</p>{% endif %}
+        <ul>{% for detail in group.rows %}
+          {% set r = detail.row %}
+          <li><a href="#matrix-result-{{ r.id }}">P{{ r.number }} · R{{ r.id }}</a>
+            <a href="/reader/{{ r.paper_id }}?page={{ r.page }}" target="_blank" rel="noopener">PDF {{ r.page }} ↗</a>
+            · {{ test_labels[detail.test] }} {% if detail.test == 'formal' %} · {{ labels.interaction_p }} {{ r.interaction_p }}{% endif %}
+            {% if r.subgroup_p %} · {{ labels.subgroup_p }} {{ r.subgroup_p }}{% endif %}
+            {% if r.effect %} · {{ r.effect }} {{ r.ci95 }}{% endif %}</li>
+        {% endfor %}</ul>
+        {% if group.topic %}{{ start_question(group.topic) }}{% endif %}
+      </details>
+    {% endfor %}
+    <div id="mg-explore">
+      <h4>{{ _("待补检的组合") }}</h4>
+      <form class="mg-links" action="/medical-matrix#mg-explore">
+        <input type="hidden" name="ids" value="{{ ids }}">
+        <label>{{ _("候选效应修饰因素") }} <input type="text" name="modifier" value="{{ gaps.modifier }}" maxlength="80" required placeholder="{{ _('例如 Age') }}"></label>
+        <button type="submit" class="secondary">{{ _("核对已选结果") }}</button>
+      </form>
+      <p class="small muted">{{ _("仅按录入文字匹配，先核对同义词和分层定义。") }}</p>
+      {% for p in gaps.proposals %}
+        <article><b>{{ p.topic }}</b> · <a href="#matrix-result-{{ p.base.id }}">{{ _("比较来源") }} R{{ p.base.id }}</a>
+          {{ start_question(p.topic) }}</article>
+      {% else %}{% if gaps.modifier %}
+        <p>{{ _("没有新增组合，可能已记录该因素或缺少明确对照。") }}</p>
+      {% endif %}{% endfor %}
+    </div>
+  {% endif %}
+</section>

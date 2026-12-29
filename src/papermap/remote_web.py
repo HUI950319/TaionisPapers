@@ -36,7 +36,8 @@ DENIED = re.compile(r"""^/(
   | paper/[0-9]+/reveal | paper/[0-9]+/replace-pdf | paper/[0-9]+/attach-pdf | paper/[0-9]+/recard | api/status/fix | api/status/storage | api/activity | api/trial/batch
   | api/skills/install | api/knowledge | memory | api/memory
   | api/models/excluded | workbench | api/workbench | api/tracking/lenses | api/tracking/screen
-  | api/tracking/connection | api/tracking/recovery | tracking/brief | api/tracking/brief
+  | api/tracking/connection | api/tracking/recovery | api/tracking/control | tracking/brief | api/tracking/brief
+  | (api/)?medical-(brief|research|results|results-pairs|matrix|gaps) | (api/)?tracking/(medical|identity)
   | api/assistant/sheet/[0-9]+/(run|undo|cancel) | api/assistant/saved | api/assistant/rules
   | awaiting | api/awaiting | api/evidence/(find|keep|suggest)
 )(/|$|\?|\.)""", re.X)

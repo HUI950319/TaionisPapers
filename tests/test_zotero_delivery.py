@@ -172,4 +172,38 @@ def test_extra_doi_and_an_expired_preview(app, desktop, registry):
     service.previews[token] = (0, *service.previews[token][1:])
     with pytest.raises(zd.Problem):
         service.confirm([1, 2], token, True)
+
+
+def test_slow_library_search_extends_only_read_timeout(app, desktop):
+    c, body = app
+    body = {**body, "ids": [1]}
+    preview = c.post("/api/zotero-delivery/preview", json=body).json()
+    assert preview["ok"] and not desktop.writes
+    response = c.post("/api/zotero-delivery/confirm",
+                      json={**body, "token": preview["token"], "confirmed": True})
+    assert response.json()["rows"][0]["state"] == "saved" and len(desktop.writes) == 1
+    lookups = [r for r in desktop.requests if r.url.path.endswith("/items/top")]
+    assert {r.url.params["qmode"] for r in lookups} == {"fields", "titleCreatorYear"}
+    for request in desktop.requests:
+        limits = request.extensions["timeout"]
+        assert limits["read"] == (60 if request in lookups else 12)
+        assert limits["connect"] == limits["write"] == 12
+
+
+def test_lookup_timeout_reports_slow_query_and_blocks_delivery(app, desktop, monkeypatch):
+    c, body = app
+    body = {**body, "ids": [1]}
+    preview = c.post("/api/zotero-delivery/preview", json=body).json()
+    original = desktop.request
+
+    def slow_title(request):
+        if request.url.params.get("qmode") == "titleCreatorYear":
+            raise httpx.ReadTimeout("slow search")
+        return original(request)
+
+    monkeypatch.setattr(desktop, "request", slow_title)
+    for path, data in [("preview", body), ("confirm", {**body, "token": preview["token"], "confirmed": True})]:
+        response = c.post("/api/zotero-delivery/" + path, json=data)
+        assert response.status_code == 504 and "超时" in response.json()["message"]
+        assert "token" not in response.json() and not desktop.writes
     assert not desktop.writes

@@ -19,7 +19,15 @@
     root.querySelectorAll("[data-ghit]").forEach(card => {
       const terms = [...card.querySelectorAll("code")].map(c => c.textContent).filter(Boolean);
       if (!terms.length) return;
-      const re = new RegExp("(" + terms.map(x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")", "gi");
+      const patterns = terms.map(term => {
+        let s = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (!/^(?:thyroid|parathyroid|seer)/i.test(term)) return s;
+        if (/^parathyroid$/i.test(term)) s = "(?:(?:hyper|hypo)parathyroidism|parathyroid(?:ectom(?:y|ies))?)";
+        if (/^thyroidectomy$/i.test(term)) s = "(?:hemi)?thyroidectom(?:y|ies)";
+        if (/^thyroid/i.test(term)) s = "(?<!para[-‐‑– ])" + s;
+        return "(?<![a-z0-9])" + s + "s?(?![a-z0-9])";
+      });
+      const re = new RegExp("(" + patterns.join("|") + ")", "gi");
       card.querySelectorAll(".ghit-passage").forEach(a => {
         if (a.dataset.marked) return; a.dataset.marked = "1";
         [...a.childNodes].filter(n => n.nodeType === 3).forEach(n => {
@@ -58,6 +66,17 @@
 
   // gaps on the evidence notebook (delegated: a soft refresh may swap the section)
   if (!document.getElementById("gaps")) return;
+  const draftUrl = new URL(location.href);
+  if (draftUrl.searchParams.has("gap_draft")) {
+    draftUrl.searchParams.delete("gap_draft");
+    history.replaceState(history.state, "", draftUrl);
+    const field = document.querySelector("#gaps [data-gap-form] [name=text]");
+    if (field) {
+      const draft = field.value;
+      field.defaultValue = "";
+      field.value = draft;
+    }
+  }
   const inGaps = el => el && el.closest && el.closest("#gaps");
   document.addEventListener("click", async e => {
     const box = inGaps(e.target); if (!box) return;

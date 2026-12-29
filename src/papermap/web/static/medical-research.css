@@ -9,6 +9,19 @@
 #medical-research :is(input:not([type=checkbox]),textarea,select) { width:100%; margin:5px 0 12px; }
 #medical-research :is(summary,.mr-query button) { cursor:pointer; font-weight:600; }
 #medical-research #mr-plans { margin:0; width:min(340px,100%); }
+#medical-research #mr-scope { width:auto; margin:0; }
+#medical-research .mr-exports { margin-top:12px; }
+#medical-research .mr-flow { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:8px; }
+#medical-research .mr-flow div { padding:10px 12px; border:1px solid var(--line); border-radius:10px; }
+#medical-research .mr-flow b { color:var(--accent); margin-left:6px; }
+#mr-refine { margin:16px 0; scroll-margin-top:75px; }
+#mr-refine label, #mr-refine :is(select,input,button) { font-size:13px; }
+#mr-refine select { text-overflow:ellipsis; }
+#mr-batch-status:not(:empty) { padding:6px 0; font-weight:600; }
+#medical-research .mr-choice { display:flex; align-items:center; gap:4px; flex-shrink:0; cursor:pointer; color:var(--muted); font-size:13px; }
+#medical-research .mr-choice input { margin:0; }
+#medical-research .mr-advice { padding:8px 12px; border-left:3px solid var(--accent); }
+#medical-research .mr-advice blockquote { margin:0; }
 #medical-research :is(.mr-grid,.mr-heading,.mr-query) { display:grid; gap:0 15px; }
 #medical-research .mr-heading { grid-template-columns:minmax(0,1fr) 115px; }
 #medical-research .mr-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); }
@@ -23,7 +36,7 @@
 #mr-included input[type=checkbox] { margin-right:5px; }
 #medical-research article details { margin-bottom:10px; }
 #medical-research article:target { border-top:2px solid var(--accent); }
-#medical-research :is(article,#mr-history) { scroll-margin-top:75px; }
+#medical-research :is(article,#mr-history,.mr-history) { scroll-margin-top:75px; }
 #medical-research #mr-status:not(:empty), #medical-research .mr-alert:not(:empty) { padding:10px 0; font-weight:600; }
 #mr-editor { width:min(620px,94vw); max-height:88vh; overflow:auto; border:1px solid var(--line); border-radius:14px; color:inherit; background:var(--card); padding:0 22px 20px; }
 #mr-editor::backdrop { background:rgb(15 23 42 / 36%); }

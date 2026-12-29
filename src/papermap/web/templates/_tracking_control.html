@@ -1,0 +1,62 @@
+{% set next_run = (control.next_check or _("下次轮询时")) if settings.enabled else _("自动检查已关闭") %}
+<details id="tr-control" class="tr-control">
+  <summary>
+    <b>{{ _("追踪控制中心") }}</b>
+    <span class="muted small">{{ _("下次检查") }} · {{ next_run }}</span>
+    {% if control.first %}<span class="small">{{ _("待首次检查的订阅") }} · {{ control.first }}</span>{% endif %}
+    {% if control.failed %}<span class="small err-text">{{ _("失败的来源") }} · {{ control.failed }}</span>{% endif %}
+  </summary>
+  <form id="tr-control-form" method="post">
+    <div class="tr-control-fields">
+      <label>{{ _("每天检查时间（本机）") }}
+        <input type="time" name="daily_time" value="{{ settings.daily_time }}">
+      </label>
+      {% for k, label in [('rank',_('模型初筛')), ('review',_('模型复筛')), ('read',_('单篇精读'))] %}
+      {% set budget = control.budgets[k] %}
+      <label><span>{{ label }} · {{ _("今日已用 {n}", n=budget.used) }}</span>
+        <input type="number" name="{{ k }}" min="0" step="1" inputmode="numeric"
+               value="{{ budget.limit if budget.limit is not none else '' }}" placeholder="{{ _('不限') }}">
+      </label>
+      {% endfor %}
+      <button type="submit" data-tr-init disabled>{{ _("保存设置") }}</button>
+    </div>
+    <p class="small muted">{{ _("时间留空沿用原来的 20 小时间隔。设定时间后，每天最多自动检查一次，错过时开机运行应用即可补查。") }}
+      <a href="/settings?section=import#tracking_daily">{{ _("自动检查开关") }} ↗</a>
+    </p>
+    <p class="small muted">{{ _("每日上限留空不限，0 暂停。本机零点重置。按提交的篇次计数，失败也计入，超限保留候选和已有评分。") }}
+      {{ _("初筛计入追踪精排。复筛计入视角打分、补充证据和专题调研的模型建议。") }}
+      {{ _("精读包括医学结果提取、精读技能、精读 X 光、论文对话精读和单篇深读小队。普通制卡和翻译不计入。") }}</p>
+    <span class="small err-text" role="alert" hidden></span>
+  </form>
+  <p class="small muted">{{ _("首次检查只检索该订阅未运行的来源，不触发模型评分。失败的来源可在「来源」中重试。") }}</p>
+  <div class="tr-control-scroll" tabindex="0">
+    <table class="small">
+      <thead><tr>
+        <th scope="col">{{ _("订阅") }}</th><th scope="col">{{ _("来源") }}</th>
+        <th scope="col">{{ _("上次检查") }} · UTC</th><th scope="col">{{ _("最近成功日期") }}</th>
+        <th scope="col">{{ _("新增") }}</th><th scope="col">{{ _("连续失败") }}</th>
+        <th scope="col">{{ _("下次检查或重试") }}</th>
+      </tr></thead>
+      {% for w in control.rows %}
+      <tbody>
+        {% for src in w.sources %}
+        <tr>
+          {% if loop.first %}
+          <th scope="rowgroup" rowspan="{{ w.sources|length }}">
+            {{ w.label }}
+            {% if w.first_run %}<button type="button" class="ghost-btn small" data-first-watch="{{ w.id }}" {{ 'disabled' if running }}>{{ _("立即首次检查") }}</button>{% endif %}
+          </th>
+          {% endif %}
+          <td>{{ src.source_label }}</td>
+          <td>{{ src.last_run_at[:16]|replace('T',' ') if src.last_run_at else (_("还没有运行") if src.never else '—') }}</td>
+          <td>{{ src.last_success or '—' }}</td>
+          <td>{{ src.last_found if src.last_success else '—' }}</td>
+          <td>{% if src.last_error %}<span class="err-text">{{ src.failures }} · {{ _(src.last_error|string) }}</span>{% else %}{{ '—' if src.never else 0 }}{% endif %}</td>
+          <td>{{ _("已停用") if not w.enabled else (_("按需补查") if src.source == "europepmc" else next_run) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% endfor %}
+    </table>
+  </div>
+</details>

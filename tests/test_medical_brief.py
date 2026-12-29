@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from papermap import evidence, gaps, medical_brief as brief, medical_research, projects, remote_web, screening
+from papermap import evidence, gaps, medical_brief as brief, medical_identity, medical_research, projects, remote_web, screening
 from papermap.web.app import create_app
 
 from .test_pipeline import make_pipeline
@@ -30,6 +30,171 @@ def lens(config, registry, name, scores):
     for cid, score in scores.items():
         registry.execute("INSERT INTO track_lens_scores VALUES(?,?,?,'reason','',?,?)", (lid, cid, score, sig, STAMP))
     return lid
+
+
+def test_topic_exclusion_is_not_a_binding_and_overrides_survive_recalculation(config, registry):
+    screening.ensure_schema(registry)
+    registry.execute("INSERT INTO track_candidates(id,title,title_key,created_at,updated_at) VALUES(1,'T','t',?,?)",
+                     (STAMP, STAMP))
+    lid = screening.save_lens(registry, {"name": "甲状腺癌｜临床进展", "kind": "custom",
+                                        "description": "良性结节、单纯甲状旁腺疾病或只在背景提及者降权。"})
+    sig = screening.signature(registry, screening.get(registry, lid), config)
+    registry.execute("INSERT INTO track_lens_scores VALUES(?,1,8,'reason','',?,?)", (lid, sig, STAMP))
+    def counts():
+        return [t["high"] for t in brief.build(config, registry, PERIOD)["topics"]]
+    assert counts() == [0, 1, 0, 1]
+    brief.bind_topics(registry, lid, ["seer", "parathyroid"])
+    assert counts() == [1, 0, 1, 1]
+    brief.bind_topics(registry, lid, [])
+    assert counts() == [0, 0, 0, 0]
+    brief.bind_topics(registry, lid, None)
+    assert counts() == [0, 1, 0, 1]
+    assert registry.one("SELECT sig FROM track_lens_scores")[0] == sig
+    for bad in (["bogus"], ["seer", "seer"], "seer", [[1]]):
+        with pytest.raises(ValueError):
+            brief.bind_topics(registry, lid, bad)
+    with pytest.raises(ValueError):
+        brief.bind_topics(registry, 999, [])
+
+
+def test_weekly_snapshot_keeps_old_bytes_and_protects_local_mutations(config, registry):
+    pipe, _ = make_pipeline(config, registry)
+    client = TestClient(create_app(config, registry, pipe), base_url="http://127.0.0.1:8765")
+    screening.ensure_schema(registry)
+    registry.execute("INSERT INTO track_candidates(id,title,title_key,created_at,updated_at) VALUES(1,'T','t',?,?)",
+                     (STAMP, STAMP))
+    lid = lens(config, registry, "SEER", {1: 8})
+    token = _token(client)
+    url = "/api/medical-brief/archive"
+    data = {"csrf": token, "period": PERIOD}
+    remote = {remote_web.HEADER: remote_web.SECRET}
+    assert client.post(url, json=data, headers=remote).status_code == 403
+    assert client.post(url, json={**data, "csrf": "bad"}).status_code == 403
+    assert client.post(url, json={**data, "period": "bad"}).status_code == 400
+    first = client.post(url, json=data).json()
+    assert first["revision"] == 1 and client.post(url, json=data).json()["id"] == first["id"]
+    path = f"/medical-brief/archive/{first['id']}.md"
+    assert client.get(path, headers=remote).status_code == 403
+    assert client.get("/medical-brief/archive/999.md").status_code == 404
+    original = client.get(path).content
+    assert b"| SEER | 1 |" in original
+    bind = "/api/medical-brief/topics"
+    mapping = {"csrf": token, "lens": lid, "topics": ["thyroid"]}
+    assert client.post(bind, json=mapping, headers=remote).status_code == 403
+    assert client.post(bind, json={**mapping, "lens": True}).status_code == 400
+    assert client.post(bind, json=mapping).json()["ok"]
+    second = client.post(url, json=data).json()
+    assert second["revision"] == 2 and first["id"] != second["id"]
+    assert client.get(path).content == original
+    assert path in client.get("/medical-brief").text
+    assert b"| SEER | 1 |" not in client.get(f"/medical-brief/archive/{second['id']}.md").content
+
+
+@pytest.mark.parametrize("period", ["rolling", PERIOD])
+def test_archived_identifier_correction_is_local_exact_and_idempotent(config, registry, monkeypatch, period):
+    pipe, _ = make_pipeline(config, registry)
+    screening.ensure_schema(registry)
+    registry.execute("""INSERT INTO track_candidates(id,title,title_key,doi,pmid,created_at,updated_at)
+                        VALUES(1,'Archived title','t',?,'12345',?,?)""", (DOI, STAMP, STAMP))
+    lens(config, registry, "SEER", {1: 8})
+    corrected = "10.1234/new(1)_a"
+    fetch = Mock(return_value={"12345": dict(title="Archived title", doi=corrected, pmc="",
+                                             cited_doi={DOI}, cited_pmc=set())})
+    monkeypatch.setattr(medical_identity, "_fetch", fetch)
+    client = TestClient(create_app(config, registry, pipe), base_url="http://127.0.0.1:8765")
+    old = brief.build(config, registry, period, today=date(2025, 1, 3))
+    first = brief.archive(config, registry, old)
+    path = f"/medical-brief/archive/{first['id']}.md"
+    raw = client.get(path).content
+    original = b"[10.1234/alpha](https://doi.org/10.1234/alpha)"
+    assert original in raw
+    assert not brief.archives(registry)[0]["affected"]
+    page = f"/medical-brief?period={PERIOD}"
+    post = "/api/medical-brief/correct"
+    body = {"csrf": _token(client), "version": first["id"]}
+    assert client.post(post, json=body, headers={remote_web.HEADER: remote_web.SECRET}).status_code == 403
+    assert client.post(post, json={**body, "csrf": "bad"}).status_code == 403
+    for extra in ({"version": True}, {"version": 2**64}, {"doi": "10.1234/other"}):
+        assert client.post(post, json={**body, **extra}).status_code == 400
+    assert client.post(post, json={**body, "version": 999}).status_code == 404
+    assert client.post(post, json=body).status_code == 409
+
+    fetch.assert_not_called()
+    medical_identity.verify(registry, None)
+    html = client.get(page).text
+    assert "/tracking/identity" in html and "PMID 12345" in html
+    assert "data-correct=" not in html and "https://doi.org/10.1234/alpha" not in html
+    md = client.get(f"/medical-brief.md?period={PERIOD}").text
+    assert "https://pubmed.ncbi.nlm.nih.gov/12345/" in html and "https://pubmed.ncbi.nlm.nih.gov/12345/" in md
+    assert DOI not in md
+    assert brief.archives(registry)[0]["affected"] == ["12345"]
+    assert client.post(post, json=body).status_code == 409
+    assert client.get(path).content == raw
+    registry.execute("UPDATE track_candidates SET pmid='12345/invalid'")
+    unsafe = client.get(f"/medical-brief.md?period={PERIOD}").text
+    assert "pubmed.ncbi.nlm.nih.gov/" not in unsafe and DOI not in unsafe
+    registry.execute("UPDATE track_candidates SET pmid='12345'")
+
+    # Changing scores and the interface language must not change the old report's scope or text.
+    medical_identity.apply(registry, medical_identity.overview(registry)["token"])
+    registry.execute("UPDATE track_lens_scores SET score=0")
+    config.raw["appearance"] = {"language": "de"}
+    assert f'data-correct="{first["id"]}"' in client.get(page).text
+    registry.execute("UPDATE track_candidates SET title='Different article'")
+    assert client.post(post, json=body).status_code == 409
+    registry.execute("UPDATE track_candidates SET title='Archived title'")
+    registry.execute("""INSERT INTO track_candidates(id,title,title_key,pmid,created_at,updated_at)
+                        VALUES(2,'Duplicate','d','12345',?,?)""", (STAMP, STAMP))
+    assert client.post(post, json=body).status_code == 409
+    registry.execute("DELETE FROM track_candidates WHERE id=2")
+    second = client.post(post, json=body).json()
+    assert second["ok"] and second["revision"] == 2
+    revised = f"/medical-brief/archive/{second['id']}.md"
+    link = rb"[10.1234/new\(1\)\_a](https://doi.org/10.1234/new%281%29_a)"
+    assert client.get(revised).content == raw.replace(original, link)
+    assert client.get(path).content == raw
+    history = brief.archives(registry)
+    assert [(r["period"], r["start"], r["end"]) for r in history] == [(period, old["start"], old["end"])] * 2
+    assert not history[0]["affected"] and history[1]["corrected"]["id"] == second["id"]
+    assert "data-correct=" not in client.get(page).text
+    assert client.post(post, json=body).json() == second
+    assert len(brief.archives(registry)) == 2
+    later = brief.build(config, registry, period, today=date(2025, 1, 3))
+    assert brief.archive(config, registry, later)["revision"] == 3
+    assert client.post(post, json=body).json() == second
+    assert len(brief.archives(registry)) == 3
+    fetch.assert_called_once()
+
+
+def test_archived_dois_are_compared_per_line_and_uncertain_editions_wait_for_review():
+    wrong = "[10.1234/old](https://doi.org/10.1234/old)"
+    one = f"- 8/10 · Study A · {wrong} · PMID 123\r\n"
+    two = f"- 7/10 · Study B · {wrong} · PMID 456\r\n"
+    other = f"- 6/10 · {wrong} · PMID 789\r\n- {wrong}\r\n- PMID 123\r\n"
+    original = one + two + other
+    checks = {"123": [dict(doi=DOI, primary_doi=DOI, status="matched")],
+              "456": [dict(doi="10.1234/old", primary_doi="10.1234/b", status="unavailable")]}
+    assert brief._corrected_content(original, checks) == (["123", "456"], None)
+    checks["456"][0].update(doi="10.1234/b", status="matched")
+    changed, content = brief._corrected_content(original, checks)
+    assert changed == ["123", "456"]
+    assert content == one.replace("10.1234/old", DOI) + two.replace("10.1234/old", "10.1234/b") + other
+
+
+def test_scheduled_archive_once_after_the_week_closes(config, registry):
+    pipe, _ = make_pipeline(config, registry)
+    screening.ensure_schema(registry)
+    registry.execute("INSERT INTO track_candidates(id,title,title_key,created_at,updated_at) VALUES(1,'T','t',?,?)",
+                     (STAMP, STAMP))
+    lens(config, registry, "SEER", {1: 8})
+    config.raw["digest"] = {"weekly": False}
+    assert not brief.maybe_archive(pipe, today=date(2025, 1, 6))
+    config.raw["digest"]["weekly"] = True
+    first = brief.maybe_archive(pipe, today=date(2025, 1, 6))
+    assert first["revision"] == 1
+    registry.execute("UPDATE track_lens_scores SET score=0")
+    assert not brief.maybe_archive(pipe, today=date(2025, 1, 7))
+    assert brief.archives(registry)[0]["period"] == PERIOD
 
 
 def test_weekly_counts_are_distinct_and_use_only_current_scores(config, registry):

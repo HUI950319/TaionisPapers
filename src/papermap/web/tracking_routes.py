@@ -1,16 +1,20 @@
 """New-literature page: candidates with their reasons, watches, sources (stage 7 task 6)."""
 from __future__ import annotations
 
+import re
 import secrets
 import threading
+from datetime import date, datetime
 
 import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from .. import chat, i18n, screening, signals, source_health, tracking, tracking_recovery, tracking_translate, trial
+from .. import chat, daily_picks, i18n, medical_budget, medical_identity, screening, signals, source_health
+from .. import medical_today, tracking, tracking_recovery, tracking_translate, trial
 from ..metadata import MetadataUnavailable
 from . import journal_filters
+from .medical_identity_routes import mount_medical_identity
 
 
 def mount_tracking(app, config, registry, pipeline, render, csrf_token):
@@ -119,13 +123,22 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
         digest = tracking.digest_for_page(registry)
         if digest:
             tracking_translate.for_page(pipeline, digest["items"], schedule=False)
-        return render(request, "tracking.html", status=status, items=items, item_ids={c["id"] for c in items},
+        watches = tracking.watches(registry)
+        control = picks = None
+        if not request.state.remote:
+            control = control_view(watches)
+            if status == "new" and not (offset or candidate or origin or lens or min or journal_ids):
+                picks = daily_picks.today(config, registry)
+        item_ids = {c["id"] for c in items}
+        return render(request, "tracking.html", status=status, items=items, item_ids=item_ids,
+                      unsafe_ids=medical_identity.unsafe_ids(registry, item_ids),
                       focused=focused, can_focus=can_focus, include_read=read and focused,
                       **journals,
                       offset=offset, page_size=page_size, has_next=has_next,
                       **tracking_translate.for_page(pipeline, items, schedule=not origin),
                       trial_settings=trial.settings(config),
-                      counts=counts, folded=folded, show_all=bool(all), statuses=tracking.STATUSES, watches=tracking.watches(registry),
+                      counts=counts, folded=folded, show_all=bool(all), statuses=tracking.STATUSES, watches=watches,
+                      control=control, picks=picks,
                       sources=tracking.source_status(registry), kinds=tracking.KINDS,
                       running=running(), origin=origin,
                       recovery=None if request.state.remote else tracking_recovery.coverage(registry),
@@ -202,7 +215,7 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
         if lens is None:
             raise HTTPException(404)
         k = lens["pending"] if n <= 0 else min(n, lens["pending"])
-        return {"ok": True, "pending": lens["pending"], **screening.estimate(pipeline, k)}
+        return {"ok": True, "pending": lens["pending"], **screening.estimate(pipeline, k, lens=lens)}
 
     @app.post("/api/tracking/lenses/{lid}/score")
     def tracking_lens_score(lid: int, body: dict):
@@ -219,7 +232,7 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
     @app.post("/api/tracking/lenses/{lid}/stop")
     def tracking_lens_stop(lid: int, body: dict):
         check(body)
-        screening.stop(lid)
+        screening.pause(registry, lid)
         return {"ok": True}
 
     @app.get("/api/tracking/lenses/{lid}/status")
@@ -230,6 +243,91 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
         check(body)
         if request.state.remote:
             raise HTTPException(403)
+
+    mount_medical_identity(app, config, registry, pipeline, render, check_desktop)
+
+    @app.get("/today", response_class=HTMLResponse)
+    @app.get("/api/today")
+    def today(request: Request):
+        if request.state.remote:
+            raise HTTPException(403)
+        data, _ = medical_today.dashboard(registry, config)
+        data["tracking"] = running()
+        if request.url.path == "/api/today":
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+        picks = medical_today.reading_list(registry, screening.lenses(registry, config, with_pending=False))
+        journals, _ = journal_filters.options(request, config, registry, clear=True)
+        if journals["catalog"]:
+            journals["catalog"].annotate(picks)
+        page = render(request, "medical_today.html", daily=data, picks=picks, **journals)
+        page.headers["Cache-Control"] = "no-store"
+        return page
+
+    @app.post("/api/today/resume")
+    def resume(request: Request, body: dict):
+        check_desktop(request, body)
+        lid = body.get("lens", 0)
+        if type(lid) is not int or not 0 <= lid < 2**63:
+            raise HTTPException(400)
+        data, plan = medical_today.dashboard(registry, config)
+        if (body.get("token") != data["token"] or (lid and lid not in plan)
+                or not plan or running() or not data["enabled"] or data["remaining"] == 0):
+            raise HTTPException(409)
+        try:
+            started = screening.resume_plan(pipeline, {lid: plan[lid]} if lid else plan)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "message": msg(exc)}, status_code=409)
+        return {"ok": True, "started": started}
+
+    @app.post("/api/today/pause")
+    def pause(request: Request, body: dict):
+        check_desktop(request, body)
+        lid = body.get("lens")
+        if type(lid) is not int or not 0 < lid < 2**63:
+            raise HTTPException(400)
+        screening.pause(registry, lid)
+        return {"ok": True}
+
+    def control_view(watches):
+        now = datetime.now()
+        target = tracking.next_check(registry, config, now=now)
+        rows = sorted(watches, key=lambda w: (not w["enabled"], not any(s.get("last_error") for s in w["sources"]),
+                                              not w["first_run"], w["label"]))
+        return dict(budgets=medical_budget.summary(registry, config), rows=rows,
+                    next_check=target.strftime("%Y-%m-%d %H:%M") if target > now else None,
+                    failed=sum(1 for w in rows if w["enabled"] for src in w["sources"] if src.get("last_error")),
+                    first=sum(w["first_run"] for w in watches))
+
+    @app.post("/api/tracking/control")
+    def save_control(request: Request, body: dict):
+        check_desktop(request, body)
+        if set(body) != {"csrf", "daily_time", "daily_limits"}:
+            raise HTTPException(400)
+        daily, limits = body["daily_time"], body["daily_limits"]
+        if not isinstance(daily, str) or (daily and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", daily)):
+            raise HTTPException(400)
+        if (not isinstance(limits, dict) or set(limits) != set(medical_budget.KINDS) or
+                any(v is not None and (type(v) is not int or not 0 <= v < 2**63) for v in limits.values())):
+            raise HTTPException(400)
+        before = config.raw.get("tracking")
+        prefs = dict(before or {}, daily_limits=limits)
+        if daily:
+            if not prefs.get("daily_time"):
+                prefs["daily_since"] = date.today().isoformat()
+            prefs["daily_time"] = daily
+        else:
+            prefs.pop("daily_time", None)
+            prefs.pop("daily_since", None)
+        config.raw["tracking"] = prefs
+        try:
+            config.save()
+        except OSError:
+            if before is None:
+                config.raw.pop("tracking", None)
+            else:
+                config.raw["tracking"] = before
+            raise HTTPException(500) from None
+        return {"ok": True}
 
     @app.post("/api/tracking/connection")
     def test_connection(request: Request, body: dict):
@@ -260,6 +358,13 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
     def tracking_run(request: Request, body: dict):
         check(body)
         source = body.get("retry_source", "")
+        wid = body.get("watch_id", 0)
+        if "watch_id" in body:
+            check_desktop(request, body)
+            if type(wid) is not int or not 0 < wid < 2**63 or set(body) != {"watch_id", "csrf"}:
+                raise HTTPException(400)
+            if not any(w["id"] == wid and w["first_run"] for w in tracking.watches(registry)):
+                return {"ok": False, "message": msg(ValueError("此订阅已检查或已停用。"))}
         if not isinstance(source, str) or (source and source not in tracking.SOURCE_NAMES):
             raise HTTPException(400)
         if source and request.state.remote:
@@ -269,7 +374,7 @@ def mount_tracking(app, config, registry, pipeline, render, csrf_token):
 
         def run():
             try:
-                tracking.run(pipeline, force=bool(body.get("force")), retry_source=source)
+                tracking.run(pipeline, force=bool(body.get("force")), retry_source=source, watch_id=wid)
             finally:
                 queued.release()
 

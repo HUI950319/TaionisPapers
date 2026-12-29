@@ -36,8 +36,8 @@
     <div class="gaps-head"><h2 class="ev-question-title">{{ _("还缺什么证据") }}</h2>
       <button type="button" class="secondary" data-gap-new>{{ _("＋ 记一个缺口") }}</button></div>
     <p class="muted small">{{ _("写下这个问题还缺的证据。导入新论文时，Taionis Papers 会用全文检索（不花模型费用）对照这些缺口，可能相关时提醒你，并给出值得先读的段落。是否真的补上，由你读过后决定。") }}</p>
-    <form class="gap-form" data-soft="gap-new" data-gap-form hidden>
-      <label>{{ _("缺少的证据") }}<input type="text" name="text" maxlength="300" required placeholder="{{ _("例如：还没有在人体样本里验证 CXCL12 的作用") }}"></label>
+    <form class="gap-form" data-soft="gap-new" data-gap-form {% if not gap_draft %}hidden{% endif %}>
+      <label>{{ _("缺少的证据") }}<input type="text" name="text" maxlength="300" value="{{ gap_draft }}" required placeholder="{{ _("例如：还没有在人体样本里验证 CXCL12 的作用") }}"></label>
       <label>{{ _("检索词（可选，逗号分隔）") }}<input type="text" name="terms" maxlength="800" placeholder="{{ _("留空则自动生成：已连接模型时生成英文检索词，否则取描述里的英文词") }}"></label>
       <div class="ev-actions"><button type="button" class="secondary" data-gap-cancel>{{ _("取消") }}</button><button type="submit">{{ _("保存缺口") }}</button></div>
     </form>

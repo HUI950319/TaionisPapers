@@ -55,6 +55,8 @@ def mount_zotero_delivery(app, config, registry, pipeline, render, json_body):
                 result = await run_in_threadpool(delivery.preview, body.get("ids"))
         except zd.Problem as exc:
             return error(exc, 409 if str(exc) == zd.STALE else 400)
+        except httpx.TimeoutException:
+            return error(zd.TIMEOUT, 504)
         except httpx.HTTPError:
             return error(zd.OFFLINE, 503)
         language = i18n.config_language(config)

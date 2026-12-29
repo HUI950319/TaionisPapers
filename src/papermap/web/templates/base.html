@@ -60,8 +60,11 @@ try {
   <input type="file" id="import_input" accept="application/pdf,.pdf" multiple hidden>
   {%- set cur_c = request.query_params.get('c', '') -%}
   {% if not request.state.remote %}
-  {% set nav_groups = [('research', _('文献与研究'), nav[1:] + [('/memory', 'map', _('科研记忆'))])] + nav_groups %}
-  {% set nav = nav[:1] %}
+  {% set nav_groups = [('research', _('文献与研究'), nav[1:] + [
+    ('/medical-research','concepts',_('专题调研')), ('/memory', 'map', _('科研记忆'))])] + nav_groups %}
+  {% set nav = [('/today', 'fields', _('科研首页')), ('/medical-triage','citecheck',_('文献速筛')),
+    ('/medical-extract','resources',_('数据提取')), ('/medical-manuscript','write',_('医学写作')),
+    ('/medical-brief','digest',_('科研简报'))] + nav[:1] %}
   {% endif %}
   <nav class="nav" aria-label="{{ _("文献与研究") }}">
     {% for href, ic, label in nav %}

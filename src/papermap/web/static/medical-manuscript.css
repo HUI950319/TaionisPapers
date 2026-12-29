@@ -1,0 +1,38 @@
+#ms-editor { max-width:1450px; margin:auto; overflow-wrap:anywhere }
+#ms-editor :is(h2,h3,button,.ghost-btn,input,select,textarea,label) { margin:0 }
+#ms-editor .row { gap:9px; flex-wrap:wrap; align-items:center }
+#ms-editor :is(input,select) { min-width:0; max-width:100% }
+#ms-editor input.grow { flex:1 1 180px }
+#ms-editor select { width:auto }
+#ms-title { font-weight:600; font-size:1.06em }
+#ms-editor .card { padding:18px; margin:0 0 14px }
+#ms-editor summary { cursor:pointer; line-height:1.6; font-weight:550 }
+#ms-editor details[open] > summary { margin-bottom:9px }
+#ms-editor details { margin-top:12px }
+#ms-editor .ms-word { margin:10px 0 16px }
+#ms-editor .ms-layout { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(310px,1fr); gap:16px; align-items:start }
+#ms-editor .ms-main { min-width:0 }
+.ms-tabs { display:flex; flex-wrap:wrap; margin:18px 0 10px; gap:6px }
+#ms-editor .ms-tabs button[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); border-color:var(--accent) }
+.ms-tabs small { font-variant-numeric:tabular-nums; font-weight:400 }
+#ms-text { resize:vertical; line-height:1.85; width:100%; padding:16px; font-size:16px; box-sizing:border-box }
+#ms-editor .ms-sources { position:sticky; top:12px; max-height:calc(100vh - 64px); overflow:auto }
+#ms-candidates { margin-top:8px }
+.ms-source,.ms-claim,.ms-version { border-top:1px solid var(--line); margin-top:12px; padding-top:12px }
+.ms-source label { cursor:pointer; font-weight:600 }
+.ms-source label input { vertical-align:middle }
+.ms-paper { display:block; margin:7px 0; line-height:1.5 }
+.ms-source .row:last-child,.ms-compose { margin-top:10px }
+#ms-editor blockquote { margin:6px 0; padding:7px 12px; border-left:3px solid var(--accent); background:var(--accent-soft); line-height:1.65; font-size:0.95em }
+#ms-editor .ms-source:has(input:checked) { border-color:var(--accent) }
+#ms-editor .ms-claim p { white-space:pre-wrap; margin:9px 0; font-size:1.03em }
+#ms-editor .ms-good, .ms-score { color:var(--accent) }
+.ms-warn, #ms-status { color:var(--warn) }
+#ms-status:empty { display:none }
+#ms-diff { white-space:pre-wrap; padding:12px; line-height:1.9; border:1px solid var(--line); border-radius:8px; margin:12px 0 }
+#ms-diff del { background:rgba(211,70,68,.16) }
+#ms-diff ins { background:rgba(41,165,110,.2) }
+@media (max-width:1120px) {
+  #ms-editor .ms-layout { grid-template-columns:1fr; gap:0 }
+  #ms-editor .ms-sources { position:static; max-height:none }
+}

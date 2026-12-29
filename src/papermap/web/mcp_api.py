@@ -14,6 +14,7 @@ from pydantic import Field
 from .. import evidence, notecards, query, search
 from ..registry import Registry
 from .plugin_api import LocalToken, MAX_ID, PAPER_FIELDS, check_local_request
+from . import medical_mcp
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import Context, FastMCP
@@ -58,7 +59,7 @@ class _LibraryReader(sqlite3.Connection):
         return Reader(self)
 
 
-def _server(db_path: Path, knowledge_dir: Path | None = None) -> "FastMCP":
+def _server(db_path: Path, knowledge_dir: Path | None = None, medical_config=None) -> "FastMCP":
     # The SDK reads the concrete annotations of the registered functions below.
     from mcp.server.fastmcp import Context, FastMCP
     from mcp.server.fastmcp.exceptions import ToolError
@@ -76,9 +77,11 @@ def _server(db_path: Path, knowledge_dir: Path | None = None) -> "FastMCP":
             reader.execute("BEGIN")
             yield reader
 
-    server = FastMCP("PaperMap", stateless_http=True, json_response=True,
-                     instructions="Read the user's local research library. Cite evidence by its quote and reader URL. "
-                                  "Card summaries and search snippets are context, not verified quotations.")
+    instructions = ("Read the user's local research library. Cite evidence by its quote and reader URL. "
+                    "Card summaries and search snippets are context, not verified quotations.")
+    medical = medical_config is not None
+    server = FastMCP("Taionis Medical" if medical else "PaperMap", stateless_http=True, json_response=True,
+                     instructions=medical_mcp.INSTRUCTIONS if medical else instructions)
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 
     def read_tool(fn):
@@ -93,6 +96,10 @@ def _server(db_path: Path, knowledge_dir: Path | None = None) -> "FastMCP":
                 raise ToolError("Library data could not be read") from None
 
         return server.tool(annotations=read_only)(run)
+
+    if medical:
+        medical_mcp.register(read_tool, db_path, medical_config, _base)
+        return server
 
     @read_tool
     def search_library(query: Query, ctx: Context, offset: After = 0, limit: PageSize = 15) -> dict[str, Any]:
@@ -259,14 +266,14 @@ def _server(db_path: Path, knowledge_dir: Path | None = None) -> "FastMCP":
 
 
 @asynccontextmanager
-async def lifespan(registry: Registry, knowledge_dir: Path | None = None):
+async def lifespan(registry: Registry, knowledge_dir: Path | None = None, medical_config=None):
     """Only start the SDK after an authenticated request, once per ASGI lifespan."""
     transport = None
     lock = anyio.Lock()
     stop = anyio.Event()
 
     async def serve(*, task_status):
-        server = await anyio.to_thread.run_sync(_server, registry.db_path, knowledge_dir)
+        server = await anyio.to_thread.run_sync(_server, registry.db_path, knowledge_dir, medical_config)
         app = server.streamable_http_app()
         # Enter and leave the SDK's cancellation scopes in the same task.
         async with server.session_manager.run():
@@ -298,7 +305,10 @@ class ReadOnlyEndpoint:
         request = Request(scope)
         check_local_request(request)
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        medical = token.startswith(medical_mcp.tokens.prefix)
+        credentials = medical_mcp.tokens if medical else _tokens
         if (scheme.lower() != "bearer" or not token
-                or not await anyio.to_thread.run_sync(_tokens.matches, self.registry, token)):
+                or not await anyio.to_thread.run_sync(credentials.matches, self.registry, token)):
             raise HTTPException(401, "invalid_mcp_token", headers={"WWW-Authenticate": 'Bearer realm="PaperMap MCP"'})
-        await request.state.papermap_mcp(scope, receive, send)
+        transport = request.state.medical_mcp if medical else request.state.papermap_mcp
+        await transport(scope, receive, send)

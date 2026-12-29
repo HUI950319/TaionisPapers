@@ -1,0 +1,26 @@
+.tr-control {
+  margin: 14px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+.tr-control summary { cursor: pointer; line-height: 1.7; }
+.tr-control summary b { color: var(--accent); font-size: 14px; }
+.tr-control summary span { display: inline-block; margin-inline-start: 14px; }
+.tr-control form { margin: 12px 0; border-block: 1px solid var(--line); padding: 12px 0 4px; }
+.tr-control p { margin: 7px 0; line-height: 1.6; }
+.tr-control-fields { display: flex; align-items: end; gap: 8px 16px; flex-wrap: wrap; }
+.tr-control-fields label { display: grid; gap: 5px; margin: 0; flex: 1 1 165px; min-width: 0; font-size: 13px; }
+.tr-control-fields :is(input,button) { box-sizing: border-box; margin: 0; height: var(--tr-control); font-size: 13px; }
+.tr-control-fields input { min-width: 0; width: 100%; }
+.tr-control-scroll { overflow: auto; max-height: 350px; }
+.tr-control table { border-collapse: collapse; width: 100%; min-width: 730px; font-variant-numeric: tabular-nums; }
+.tr-control :is(th,td) { text-align: start; padding: 8px; border-bottom: 1px solid var(--line); }
+.tr-control thead th { position: sticky; top: 0; background: var(--card); color: var(--muted); }
+.tr-control tbody th { width: 21%; overflow-wrap: anywhere; }
+.tr-control tbody button { display: block; margin: 4px 0 0; }
+.tr-control tbody:hover { background: var(--accent-soft); }
+.tr-control table td:nth-last-child(5) { white-space: nowrap; }
+#tr-priority li { margin-bottom: 10px; }
+#tr-priority li:last-child { margin-bottom: 0; }

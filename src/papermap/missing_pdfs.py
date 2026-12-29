@@ -113,7 +113,7 @@ class Recheck:
         return out
 
     def start(self, wait: bool = False) -> dict:
-        rows = _rows(self.pipeline.registry)
+        rows = [r for r in _rows(self.pipeline.registry) if not self._blocked(r)]
         with self._lock:
             if self.state.get("running"):
                 return dict(self.state)
@@ -164,11 +164,19 @@ class Recheck:
             except Exception:  # noqa: BLE001 - the library may be closing
                 pass
 
+    def _blocked(self, r) -> bool:
+        reg = self.pipeline.registry
+        pmid = str(json.loads(r["meta_json"] or "{}").get("pmid") or "")
+        return any(c["pmid"] != pmid or tracking._candidate_blocked(reg, c) for c in reg.query(
+            "SELECT id, pmid FROM track_candidates WHERE paper_id=? AND pmid!=''", (r["id"],)))
+
     def _one(self, r: dict, by_pmid: dict[str, list[str]]) -> bool:
         from .pipeline import NeedsConfirm
+        from .tracking_pdf_identity import check
 
         reg = self.pipeline.registry
-        urls: list[str] = list(by_pmid.get(str(json.loads(r["meta_json"] or "{}").get("pmid") or ""), []))
+        pmid = str(json.loads(r["meta_json"] or "{}").get("pmid") or "")
+        urls: list[str] = list(by_pmid.get(pmid, []))
         if r["doi"]:
             urls += [u for u in _openalex_urls(self.pipeline, r["doi"]) if u not in urls]
         if not urls:
@@ -185,6 +193,10 @@ class Recheck:
                 row = reg.get_paper(r["id"])
                 if row is None or row["status"] != "awaiting_pdf":
                     return False  # the user settled it meanwhile
+                if self._blocked(row) or str(json.loads(row["meta_json"] or "{}").get("pmid") or "") != pmid:
+                    return False
+                if pmid and check(path, row["title"], row["doi"], pmid):
+                    continue
                 try:
                     self.pipeline.attach_pdf(r["id"], path)
                 except (NeedsConfirm, ValueError) as exc:
