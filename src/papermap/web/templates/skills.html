@@ -24,7 +24,7 @@
 </form>
 <section class="card" style="margin-top:18px">
   <h3>{{ _("添加技能") }}</h3>
-  <p class="muted small">{{ _("选择包含 SKILL.md 的技能文件夹。Taionis Papers 只运行纯文字技能。") }}</p>
+  <p class="muted small">{{ _("选择包含 SKILL.md 的技能文件夹。自行添加的技能只能使用文字，不能执行脚本。") }}</p>
   <p class="muted small">{{ _("技能安装目录") }} <code>{{ skills_dir }}</code></p>
   <div class="row"><input type="text" id="skill_path" placeholder="{{ _("技能文件夹路径") }}"><button type="button" class="secondary" data-pick-folder="skill_path">{{ _("选择文件夹…") }}</button><button type="button" id="skill_install">{{ _("添加") }}</button></div>
 </section>

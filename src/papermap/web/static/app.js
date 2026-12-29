@@ -709,6 +709,40 @@
       });
     }
     bindCoverage();
+    // The saved report also works as Markdown. In the reader, keep each crop beside its finding.
+    const reading = panel.querySelector('[data-body="skill-medical-close-reading"]');
+    const jumps = document.createElement("div");
+    jumps.className = "reading-jumps";
+    reading?.querySelectorAll('a[href^="/reader/"]').forEach(a => { a.target = "_blank"; a.rel = "noopener"; });
+    reading?.querySelectorAll('a[href^="/api/"]').forEach(a => {
+      if (!/^\/api\/(?:figure\/\d+|tables\/\d+\/\d+\/\d+)\.png\?revision=[a-f0-9]{64}$/.test(a.getAttribute("href"))) return;
+      const item = a.closest(".cc"), row = a.closest("p");
+      if (!item || !row) return;
+      const preview = document.createElement("details"), summary = document.createElement("summary");
+      summary.textContent = a.textContent;
+      preview.className = "reading-preview";
+      row.after(preview);
+      if (a.previousSibling?.textContent.trim() === "·") a.previousSibling.remove();
+      preview.append(summary, a);
+      const jump = document.createElement("button");
+      jump.type = "button"; jump.className = "ghost-btn";
+      jump.textContent = item.querySelector("h2").textContent.replace(/^E\d+ · /, "").replace("PDF ", "");
+      jump.addEventListener("click", () => {
+        preview.open = true;
+        summary.focus({ preventScroll: true });
+        item.scrollIntoView({ block: "start" });
+      });
+      jumps.append(jump);
+      a.target = "_blank"; a.rel = "noopener";
+      preview.addEventListener("toggle", () => {
+        if (!preview.open || a.querySelector("img")) return;
+        const img = new Image();
+        img.alt = item.querySelector("h2")?.textContent || summary.textContent;
+        img.src = a.href;
+        a.replaceChildren(img);
+      });
+    });
+    if (jumps.childElementCount) reading.querySelector(".card-tiles").prepend(jumps);
     // right-hand tabs: a refresh of the same paper keeps the tab; another paper opens on its card
     const showTab = name => {
       const tab = panel.querySelector(`.tab[data-tab="${name}"]`) || panel.querySelector(".tab");
@@ -1626,6 +1660,8 @@
           j = await api(`/paper/${pid}/translate`, { service: value, ack: true });
         }
       } else {
+        if (ssel.querySelector("option[data-with-images]")?.value === value &&
+            !(await dialog(t("将把这篇 PDF 提取的文字和图表截图发送给当前主模型。需要支持图片的模型，可能消耗更多额度。继续精读？")))) return;
         j = await api(`/paper/${pid}/skill`, { skill: value });
       }
       if (j.ok) { toast(tsel ? t("已开始翻译，完成后会出现「译文对照」标签") : t("已开始解读，完成后会出现新标签")); openPaper(pid, false); startPolling(); }

@@ -1245,6 +1245,12 @@ a.vcheck-quote:hover { border-left-color:var(--accent); }
 .card-view h2.cc-h, .cc-notes h2.cc-h { margin:0 0 6px; padding:0; border:0; font-size:11.5px; font-weight:600; letter-spacing:.02em; color:var(--muted); }
 .card-view .cc-b > :first-child { margin-top:0; } .card-view .cc-b > :last-child { margin-bottom:0; }
 .card-view .cc-b p { margin:6px 0; }
+[data-body="skill-medical-close-reading"] .cc-h { color:var(--accent); font-size:13px; }
+.reading-jumps { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:5px; }
+.reading-jumps button.ghost-btn { font-size:11px; padding:3px 8px; }
+.reading-preview { margin:8px 0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.reading-preview summary { padding:7px 11px; cursor:pointer; color:var(--accent); background:var(--accent-soft); font-size:13px; }
+.reading-preview img { width:100%; display:block; cursor:zoom-in; }
 .card-view .cc-empty { padding-block:8px; } .card-view .cc-empty .cc-b { color:var(--muted); }
 /* takeaway banner */
 .card-view .cc-one { border-color:var(--accent-soft); border-color:color-mix(in srgb,var(--accent) 28%,var(--line)); background:var(--accent-soft);

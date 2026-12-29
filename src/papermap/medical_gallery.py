@@ -91,6 +91,10 @@ def resolve(registry, pipeline, refs, *, minimum=2):
     """Resolve only server-indexed page crops. Never accept paths, images or captions from clients."""
     if not isinstance(refs, list) or not minimum <= len(refs) <= 6:
         raise GalleryError(INVALID)
+    return _resolve_refs(registry, pipeline.pdf_for, refs)
+
+
+def _resolve_refs(registry, pdf_for, refs):
     keys = [_parse(ref) for ref in refs]
     if len(set(keys)) != len(keys):
         raise GalleryError(INVALID)
@@ -102,7 +106,7 @@ def resolve(registry, pipeline, refs, *, minimum=2):
             paper = registry.get_paper(pid)
             if not paper or paper["status"] == "ignored":
                 raise GalleryError(STALE)
-            pdf = pipeline.pdf_for(pid)
+            pdf = pdf_for(pid)
             if not pdf or not pdf.is_file():
                 raise GalleryError(STALE)
             papers[pid] = (paper, pdf, document_revision(pdf))

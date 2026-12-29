@@ -2,7 +2,8 @@
 
 A skill is a folder with SKILL.md (YAML frontmatter: name, description) and
 optional reference Markdown files. PaperMap runs prompt-only skills with the
-configured LLM on the paper's full text. Skills that ship executable scripts
+configured LLM on the paper's full text. The built-in medical reading also
+receives the paper's indexed figure and table crops. Skills that ship executable scripts
 are listed but refused: PaperMap never runs code from a skill.
 """
 
@@ -49,6 +50,8 @@ class Skill:
 
     @property
     def label(self) -> str:
+        if self.id == "medical-close-reading" and self.source == "builtin":
+            return "医学图文精读"
         return {"nature-paper-xray": "精读 X 光", "papermap-close-reading": "精读"}.get(self.id, self.name)
 
 
@@ -220,6 +223,10 @@ def run(skill: Skill, config: Config, registry: Registry, llm: LLMClient, paper_
         card_path: Path) -> Path:
     if not skill.supported:
         raise ValueError(skill.reason)
+    if skill.id == "medical-close-reading" and skill.source == "builtin":
+        from . import medical_reading
+
+        return medical_reading.run(skill, config, registry, llm, paper_id, pdf, card_path)
     row = registry.get_paper(paper_id)
     language = prose_language(config)
     system = [

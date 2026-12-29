@@ -3,6 +3,7 @@
 {% from "_gap_hits.html" import ghit %}
 {% from "_version_checks.html" import vcheck %}
 {% set jobnames = {'translate': _('翻译'), 'skill': _('技能解读'), 'update': _('判断「这篇论文改变了什么」'), 'zotero': _('Zotero 导入'), 'recard': _('按新语言重新生成卡片'), 'recard_meta': _('按新信息重新生成卡片')} %}
+{% macro job_label(j) %}{{ skill_labels.get(j.arg, jobnames.skill) if j.kind == "skill" else jobnames.get(j.kind, j.kind) }}{% endmacro %}
 {% set names = {'awaiting_pdf':_('缺 PDF'),'new':_('等待处理'),'extracting':_('处理中…'),'doi_unverified':_('DOI 待确认'),'skipped_supplement':_('补充材料（已跳过）'),'error':_('出错'),'done':_('已完成')} %}
 <article class="panel {{ 'has-pdf' if has_pdf }}" data-paper="{{ p.id }}" data-panel-version="{{ panel_version }}" data-reader-key="{{ reader_key }}">
   {% if p.status == 'ignored' %}<div class="notice deleted-notice">{% if p.trash_path %}{{ _("这篇论文已删除，文件在回收站：") }}<code>{{ p.trash_path }}</code>
@@ -35,8 +36,8 @@
     {% from "_showjcr.html" import journal with context %}
     {{ journal(p, "paper") }}
     {% if p.status_detail and p.status not in ('done', 'awaiting_pdf') %}<p class="muted small">{{ p.status_detail }}</p>{% endif %}
-    {% for j in active_jobs %}<p class="job-line"><span class="spinner"></span>{{ _("正在") }}{{ jobnames.get(j.kind, j.kind) }}{% if j.total %}（{{ j.progress }}/{{ j.total }}）{% else %}…{% endif %}<span class="muted small">{{ _("可以继续做别的，完成后会自动出现在右边的标签里") }}</span></p>{% endfor %}
-    {% for j in failed_jobs %}<p class="job-line err-text small">{{ jobnames.get(j.kind, j.kind) }}{{ _("失败：") }}{{ j.message }}</p>{% endfor %}
+    {% for j in active_jobs %}<p class="job-line"><span class="spinner"></span>{{ _("正在") }}{{ job_label(j) }}{% if j.total %}（{{ j.progress }}/{{ j.total }}）{% else %}…{% endif %}<span class="muted small">{{ _("可以继续做别的，完成后会自动出现在右边的标签里") }}</span></p>{% endfor %}
+    {% for j in failed_jobs %}<p class="job-line err-text small">{{ job_label(j) }}{{ _("失败：") }}{{ j.message }}</p>{% endfor %}
     {% set open_hits = gap_hits|selectattr('status', 'in', ['new', 'seen'])|list %}
     {% if open_hits %}<details class="gap-alert" {{ 'open' if open_hits|selectattr('status', 'equalto', 'new')|list }}>
       <summary>{{ _("这篇可能回答了你的问题") }}（{{ open_hits|length }}）</summary>
@@ -99,7 +100,7 @@
       {% if skills_ok %}
       <select class="ghost-select" data-skill title="{{ _("用技能解读这篇论文") }}">
         <option value="">{{ _("用技能解读…") }}</option>
-        {% for sk in skills_ok %}<option value="{{ sk.id }}">{{ sk.label }}{% if sk.id == default_skill %}{{ _("（默认）") }}{% endif %}</option>{% endfor %}
+        {% for sk in skills_ok %}<option value="{{ sk.id }}"{% if sk.id == 'medical-close-reading' and sk.source == 'builtin' %} data-with-images{% endif %}>{{ sk.label }}{% if sk.id == default_skill %}{{ _("（默认）") }}{% endif %}</option>{% endfor %}
       </select>
       {% endif %}
       {% endif %}
@@ -163,7 +164,12 @@
     {% if lazy_reading %}<div data-reading-fragment="translation">{{ _("加载中…") }}</div>{% else %}{% include "_paper_translation.html" %}{% endif %}
   </div>
   {% endif %}
-  {% for o in skill_outputs %}<div class="tab-body" data-body="skill-{{ o.id }}" hidden><div class="md card-view">{{ o.html|safe }}</div></div>{% endfor %}
+  {% for o in skill_outputs %}
+  <div class="tab-body" data-body="skill-{{ o.id }}" hidden>
+    {% if o.stale %}<p class="notice" role="status">{{ _("原文或图表已变更，请核对后重新运行医学图文精读。") }}</p>{% endif %}
+    <div class="md card-view">{{ o.html|safe }}</div>
+  </div>
+  {% endfor %}
   {% if has_pdf and p.status == 'done' %}
   <div class="tab-body" data-body="updates" hidden>
     <div class="pad-sm">

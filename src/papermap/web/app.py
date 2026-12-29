@@ -430,9 +430,26 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
                         continue
                     name = front["skill_name"]
                     if isinstance(name, str) and name.strip():
+                        stale = False
+                        if sid == "medical-close-reading" and front.get("source_key"):
+                            from .. import medical_reading
+
+                            stale = not medical_reading.current(config, registry, paper_id, front["source_key"])
+                            if stale:
+                                # Keep the report readable without pointing at a different crop or PDF.
+                                body = re.sub(r"\[([^\]]+)\]\(/(?:api/(?:figure|tables)|reader)/[^)]*\)", r"\1", body)
                         outputs.append({"id": sid, "label": skills[sid].label if sid in skills else name,
-                                        "html": cardify(md_html(body))})
+                                        "html": cardify(md_html(body)), "stale": stale})
         jobs = registry.query("SELECT * FROM jobs WHERE paper_id=? ORDER BY id DESC LIMIT 6", (paper_id,))
+        # A retry supersedes the banner for that skill only. Keep the full history in jobs.
+        failed_jobs = []
+        for i, job in enumerate(jobs[:3]):
+            if job["status"] != "error":
+                continue
+            if job["kind"] == "skill" and any(
+                    newer["kind"] == "skill" and newer["arg"] == job["arg"] for newer in jobs[:i]):
+                continue
+            failed_jobs.append(job)
         tr_cfg = config.raw.get("translation") or {}
         from .. import notelinks
 
@@ -458,7 +475,7 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
                 "translation": translation, "translation_version": translation_version,
                 "translation_pages_current": translation_pages_current, "skill_outputs": outputs,
                 "active_jobs": [j for j in jobs if j["status"] in ("queued", "running")],
-                "failed_jobs": [j for j in jobs[:3] if j["status"] == "error"],
+                "failed_jobs": failed_jobs, "skill_labels": {sid: sk.label for sid, sk in skills.items()},
                 "skills_ok": [sk for sk in skills.values() if sk.supported],
                 "default_skill": sr.default_skill_id(config, skills),
                 "tr_services": translation_services(config), "tr_default": tr_cfg.get("default", "bilibili"),
