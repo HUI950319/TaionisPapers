@@ -20,6 +20,7 @@
     <a class="ghost-btn" href="/medical-brief">{{ _("科研简报") }}</a>
     <a class="ghost-btn" href="#tr-watches">{{ _("订阅") }}</a>
     <button type="button" class="ghost-btn" data-pm-open data-tr-init disabled>{{ _("PubMed 高级检索") }}</button>
+    <a class="ghost-btn" href="/medical-compare{% if lens %}?lens={{ lens.id }}{% endif %}">{{ _("检索式比较") }}</a>
     <button type="button" class="ghost-btn" id="tr-network-open" data-tr-init disabled aria-expanded="false" aria-controls="tr-network">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
       {{ _("来源与补查") }}{% if recovery.pending %}<span class="tr-net-pending">{{ recovery.pending }}</span>{% endif %}

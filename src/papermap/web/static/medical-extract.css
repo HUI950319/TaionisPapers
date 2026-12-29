@@ -26,6 +26,9 @@
 #medical-extract #me-options label:has(input:checked) { border-color:var(--accent); background:var(--accent-soft); }
 #medical-extract #me-options label:has(input:disabled) { opacity:.65; }
 #me-status:not(:empty) { margin-top:10px; color:var(--accent); }
+#medical-extract .me-recheck { display:flex; align-items:center; gap:6px; color:var(--fg); cursor:pointer; }
+.me-recheck input { margin:0; accent-color:var(--accent); }
+#me-batches .row { padding-top:8px; }
 #medical-extract .me-filters {
   position:sticky; top:0; z-index:1; background:var(--card); padding:8px 10px;
   border:1px solid var(--line); border-radius:10px;
@@ -76,7 +79,7 @@
   .me-head { display:none; }
   .me-cell { grid-template-columns:1fr 1fr; gap:6px 12px; padding:12px; }
   .me-cell > div:nth-child(3), .me-cell > div:last-child { grid-column:1/-1; }
-  .me-cell[data-state=empty] > div:nth-child(3) { display:none; }
+  .me-cell[data-state=empty][data-history="0"] > div:nth-child(3) { display:none; }
   #medical-extract .me-definition { grid-template-columns:1fr 1fr; padding-bottom:10px; border-bottom:1px solid var(--line); }
 }
 @container (max-width:460px) {

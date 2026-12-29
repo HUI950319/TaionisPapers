@@ -12,9 +12,10 @@
     data-state="{{ state }}" data-test="{{ test }}" aria-label="P{{ p.number }} · {{ test_labels[test] if test else states[state] }} · {{ count }}">{{ count }}</button>
     {% else %}<span class="muted">0</span>{% endif %}</td>
 {% endmacro %}
-{% macro source(r, page) %}
+{% macro source(r, page, kind='r') %}
   {% if r.state == 'stale' %}PDF {{ page }}
-  {% else %}<a target="_blank" rel="noopener" href="/reader/{{ r.paper_id }}?page={{ page }}">PDF {{ page }} ↗</a>{% endif %}
+  {% else %}<a target="_blank" rel="noopener" href="/reader/{{ r.paper_id }}?page={{ page }}">PDF {{ page }} ↗</a>
+    · <a target="_blank" rel="noopener" href="/reader/{{ r.paper_id }}?page={{ page }}&amp;trace={{ kind }}{{ r.id }}.{{ r.version }}&amp;revision={{ r.revision }}">{{ _("定位原句") }}</a>{% endif %}
 {% endmacro %}
 {% macro exhibit(g, number, named) %}
   <div class="mx-exhibit">
@@ -33,6 +34,7 @@
     <a class="ghost-btn" href="/medical-results?ids={{ ids }}#med-overlap">{{ _("SEER 队列对照") }}</a>
     <a class="ghost-btn" href="/zotero-delivery?ids={{ ids }}">{{ _("Zotero 交付") }}</a>
     <a class="ghost-btn" href="#matrix-gaps">{{ _("研究缺口") }}</a>
+    <a class="ghost-btn" href="/medical-progress?ids={{ ids }}">{{ _("选题对照与缺口追踪") }}</a>
     <a class="ghost-btn" href="#med-transfer">{{ _("离线研究交接") }}</a>
   </header>
   <p class="small muted">{{ _("P 为论文，R 为结果行。同一论文可报告多项结果，不同论文也可能复用病例。") }}
@@ -157,7 +159,7 @@
               <strong>{{ _("PDF 原文") }}</strong> · {{ source(r, r.page) }}
               <blockquote>{{ r.quote }}</blockquote>
               {% if r.methods_quote %}
-                <strong>{{ _("方法") }}</strong> · {{ source(r, r.methods_page) }}
+                <strong>{{ _("方法") }}</strong> · {{ source(r, r.methods_page, 'm') }}
                 <blockquote>{{ r.methods_quote }}</blockquote>
               {% endif %}
               <div class="small muted">{{ states[r.state] }} · {{ r.updated_at }} · v{{ r.version }}

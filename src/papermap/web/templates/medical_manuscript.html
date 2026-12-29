@@ -11,7 +11,7 @@
       {% for d in drafts %}<option value="{{ d.draft }}" {% if d.draft == initial.draft %}selected{% endif %}>{{ d.title }} · v{{ d.version }}</option>{% endfor %}
     </select>
     <span class="grow"></span>
-    <a href="/citations">{{ _("引用") }}</a><a href="/citecheck">{{ _("引用核对") }}</a>
+    <a href="/citations">{{ _("引用") }}</a><a href="/citecheck">{{ _("引用核对") }}</a><a href="/medical-trace">{{ _("引文溯源") }}</a>
   </header>
   <details class="ms-word">
     <summary>{{ _("导入 Word 文稿") }} · DOCX / Zotero</summary>
@@ -27,7 +27,13 @@
           <input id="ms-title" class="grow" maxlength="200" value="{{ initial.title }}" placeholder="{{ _('文稿名称') }}" aria-label="{{ _('文稿名称') }}">
           <button id="ms-save">{{ _("保存版本") }}</button>
           {% if initial.draft %}<a class="ghost-btn" id="ms-download" href="/medical-manuscript/{{ initial.draft }}/{{ initial.version }}.docx" download>{{ _("导出 Word") }} · v{{ initial.version }}</a>{% endif %}
+          {% if initial.draft %}<a class="ghost-btn" id="ms-notes" href="/medical-manuscript/{{ initial.draft }}/{{ initial.version }}.zip" download>Obsidian · Markdown + RIS · v{{ initial.version }}</a>{% endif %}
         </div>
+        <details class="ms-handoff">
+          <summary>{{ _("本稿引用交付") }} · Zotero / Obsidian</summary>
+          <p class="small muted">{{ _("按本稿引用的已确认结果去重，打开 Zotero 预览页后再查重。下载包不写入外部文库。Word 原有引用在 Markdown 中仅显示文字。") }}</p>
+          <div class="row" id="ms-zotero" data-limit="{{ zotero_limit }}"></div>
+        </details>
         <nav class="ms-tabs" aria-label="IMRaD">
           {% for key, label in sections.items() %}<button class="secondary" data-section="{{ key }}">{{ label }} <small></small></button>{% endfor %}
         </nav>
@@ -81,11 +87,18 @@
         <span class="grow"></span>
         {% if ids %}<a href="/medical-matrix?ids={{ ids }}">{{ _("证据矩阵与研究缺口") }}</a>{% endif %}
       </div>
-      <p class="muted small">{{ _("仅列已确认结果。可按当前行的关键词排序，匹配仅作提示。") }}</p>
+      <p id="ms-guide" class="muted small"></p>
       <div class="row">
+        <button id="ms-section" class="secondary">{{ _("按章节推荐") }}</button>
         <button id="ms-match" class="secondary">{{ _("按当前行推荐") }}</button>
         {% if ids %}<a href="/medical-results?ids={{ ids }}">{{ _("医学结果对比") }}</a>{% endif %}
       </div>
+      <label class="small">{{ _("本节核对记录") }}
+        <select id="ms-filter"><option value="">{{ _("全部") }}</option>
+          {% for key,label in verdicts.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <span id="ms-visible" class="small muted"></span>
       <div class="row ms-compose">
         <button id="ms-compose">{{ _("用勾选结果起草综述") }}</button>
         <span id="ms-checked" class="small muted"></span>
@@ -102,10 +115,11 @@
           <details>
             <summary>PDF {{ r.page }} · v{{ r.version }} {% if r.exhibit %} · {{ r.exhibit }}{% endif %}</summary>
             <blockquote>{{ r.quote }}</blockquote>
-            {% if r.methods_quote %}<a href="/reader/{{ r.paper_id }}?page={{ r.methods_page }}" target="_blank" rel="noopener">{{ _("方法") }} · {{ r.methods_page }} ↗</a><blockquote>{{ r.methods_quote }}</blockquote>{% endif %}
+            {% if r.methods_quote %}<a href="/reader/{{ r.paper_id }}?page={{ r.methods_page }}&amp;trace=m{{ rid }}.{{ r.version }}&amp;revision={{ r.revision }}" target="_blank" rel="noopener">{{ _("方法") }} · {{ r.methods_page }} ↗</a><blockquote>{{ r.methods_quote }}</blockquote>{% endif %}
           </details>
           <div class="row">
-            <a href="/reader/{{ r.paper_id }}?page={{ r.page }}" target="_blank" rel="noopener">PDF {{ r.page }} ↗</a>
+            {% if r.available %}<a href="/reader/{{ r.paper_id }}?page={{ r.page }}&amp;trace=r{{ rid }}.{{ r.version }}&amp;revision={{ r.revision }}" target="_blank" rel="noopener">PDF {{ r.page }} ↗</a>{% endif %}
+            <a href="/medical-trace?paper={{ r.paper_id }}" target="_blank" rel="noopener">{{ _("引文溯源") }}</a>
             <a href="/medical-results?ids={{ r.paper_id }}#med-result-{{ rid }}" target="_blank" rel="noopener">R{{ rid }} ↗</a>
             <span class="grow"></span>
             {% if r.available %}<button class="secondary" data-insert="{{ rid }}">{{ _("插入引用") }}</button>

@@ -4,11 +4,16 @@
 {% block content %}
 {% from "_showjcr.html" import journal with context %}
 {% set ids = items|map(attribute='paper.id')|join(',') %}
+{% macro locate(r, methods=false) -%}
+  {% set n = r.methods_page if methods else r.page %}
+  <a href="/reader/{{ r.paper_id }}?page={{ n }}&amp;trace={{ 'm' if methods else 'r' }}{{ r.id }}.{{ r.version }}&amp;revision={{ r.revision }}"
+     target="_blank" rel="noopener" title="{{ _('定位原句') }}">{% if methods %}{{ _("方法") }} · {% endif %}PDF {{ n }} ↗</a>
+{%- endmacro %}
 {% macro citation(r) %}
   <a href="#med-result-{{ r.id }}">P{{ r.number }} · R{{ r.id }}</a>
-  <a href="/reader/{{ r.paper_id }}?page={{ r.page }}" target="_blank" rel="noopener">PDF {{ r.page }} ↗</a>
+  {{ locate(r) }}
   {% if r.exhibit %}<span>{{ r.exhibit }}</span>{% endif %}
-  {% if r.methods_page %}<a href="/reader/{{ r.paper_id }}?page={{ r.methods_page }}" target="_blank" rel="noopener">{{ _("方法") }} {{ r.methods_page }} ↗</a>{% endif %}
+  {% if r.methods_page %}{{ locate(r, true) }}{% endif %}
 {% endmacro %}
 {% macro field_names(keys) %}
   {% for k in keys %}{{ labels[k] }}{% if not loop.last %} · {% endif %}{% endfor %}
@@ -53,6 +58,7 @@
         <a class="grow med-title" href="/?id={{ p.id }}">P{{ loop.index }} · {{ p.title or p.doi or p.id }}</a>
         {% if not request.state.remote %}<a class="ghost-btn" href="/zotero-delivery?ids={{ p.id }}">{{ _("Zotero 交付") }}</a>{% endif %}
         {% if item.revision %}
+        <a class="ghost-btn" href="/medical-trace?paper={{ p.id }}">{{ _("引文溯源") }}</a>
         <a class="ghost-btn" href="/reader/{{ p.id }}" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>
         <button type="button" class="secondary" data-new>{{ _("手动录入") }}</button>
         <label class="small">{{ _("限定 PDF 页码") }}
@@ -127,11 +133,11 @@
           <td class="med-quote">
             {% if row.exhibit %}<strong>{{ row.exhibit }}</strong> · {% endif %}
             {% if row.state == "stale" %}PDF {{ row.page }} · {{ row.revision[:10] }}
-            {% else %}<a href="/reader/{{ p.id }}?page={{ row.page }}" target="_blank" rel="noopener">PDF {{ row.page }} ↗</a>{% endif %}
+            {% else %}{{ locate(row) }}{% endif %}
             <div>{{ row.quote }}</div>
             {% if row.methods_quote %}
               {% if row.state == "stale" %}{{ _("方法") }} · PDF {{ row.methods_page }}
-              {% else %}<a href="/reader/{{ p.id }}?page={{ row.methods_page }}" target="_blank" rel="noopener">{{ _("方法") }} · PDF {{ row.methods_page }} ↗</a>{% endif %}
+              {% else %}{{ locate(row, true) }}{% endif %}
               <div>{{ row.methods_quote }}</div>
             {% endif %}
           </td>

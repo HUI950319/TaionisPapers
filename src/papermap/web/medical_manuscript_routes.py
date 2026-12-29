@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from .. import i18n, medical_manuscript as ms
+from .. import i18n, medical_manuscript as ms, medical_notes, zotero_delivery
 from ..llm import BudgetExceeded, LLMNotConfigured
 
 _DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -39,7 +39,7 @@ def mount_medical_manuscript(app, config, registry, pipeline, render, check_desk
             data = ms.view(config, registry, draft, ms.parse_ids(ids), ms.parse_ids(results, 100))
         except ValueError as exc:
             raise HTTPException(400, tr(ms.BAD)) from exc
-        response = render(request, "medical_manuscript.html", **data)
+        response = render(request, "medical_manuscript.html", **data, zotero_limit=zotero_delivery.LIMIT)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -68,6 +68,19 @@ def mount_medical_manuscript(app, config, registry, pipeline, render, check_desk
             raise HTTPException(413)
         title = file.filename.replace("\\", "/").split("/")[-1][:-5][:200]
         return run(ms.import_word, registry, data, title)
+
+    @app.get("/medical-manuscript/{draft}/{version}.zip")
+    def notes(request: Request, draft: int, version: int):
+        if request.state.remote:
+            raise HTTPException(403)
+        try:
+            data = medical_notes.export(config, registry, draft, version, tr)
+        except ms.Conflict as exc:
+            raise HTTPException(409, tr(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, tr(ms.BAD)) from exc
+        return Response(data, media_type="application/zip", headers={"Cache-Control": "no-store",
+                        "Content-Disposition": f'attachment; filename="manuscript-{draft}-v{version}.zip"'})
 
     @app.get("/medical-manuscript/{draft}/{version}.docx")
     def download(request: Request, draft: int, version: int):

@@ -1,0 +1,25 @@
+.mc { max-width:1180px; }
+.mc :is(h2,p) { margin:10px 0; }
+.mc section > .mt-row { gap:10px 14px; }
+#medical-compare select { width:auto; max-width:min(340px,65vw); }
+#medical-compare article input { width:min(250px,100%); }
+.mc form label { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.mc-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr)); gap:14px; margin:16px 0; }
+.mc-grid label { display:grid; gap:7px; min-width:0; }
+.mc textarea, .mc code, #mc-planned li { font:13px/1.6 ui-monospace,Consolas,monospace; overflow-wrap:anywhere; }
+.mc textarea { width:100%; resize:vertical; padding:10px; min-height:100px; }
+.mc dialog { margin:auto; }
+.mc #mc-feedback, .mc article strong { color:var(--accent); }
+.mc :is(article,section) { scroll-margin-top:24px; }
+.mc article { padding:14px 0; border-top:1px solid var(--line); }
+.mc article .mt-row { margin-top:8px; }
+.mc code { display:block; margin-top:6px; color:var(--fg); }
+.mc details { margin:8px 0; font-size:13px; }
+.mc p.muted { font-size:13px; }
+.mc .mt-scroll { border:1px solid var(--line); border-radius:9px; overflow:auto; }
+.mc table { width:100%; min-width:640px; border-collapse:collapse; }
+.mc table :is(th,td) { text-align:center; padding:9px; border-bottom:1px solid var(--line); }
+.mc table tr:last-child td, .mc tbody tr:last-child th { border-bottom:0; }
+.mc table thead { background:var(--accent-soft); }
+.mc th { font-weight:600; font-size:13px; }
+.mc tbody th { text-align:left; }

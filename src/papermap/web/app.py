@@ -3466,6 +3466,8 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
     from .medical_research_routes import mount_medical_research
     from .medical_brief_routes import mount_medical_brief
     from .medical_triage_routes import mount_medical_triage
+    from .medical_compare_routes import mount_medical_compare
+    from .medical_trace_routes import mount_medical_trace
     from .medical_extract_routes import mount_medical_extract
     from .medical_manuscript_routes import mount_medical_manuscript
     from .zotero_delivery_routes import mount_zotero_delivery
@@ -3476,6 +3478,8 @@ def create_app(config: Config, registry: Registry, pipeline: Pipeline) -> FastAP
         _check_csrf(str(body.get("csrf", "")), csrf_token)
 
     mount_medical_triage(app, config, registry, pipeline, render, check_medical_desktop)
+    mount_medical_compare(app, config, registry, pipeline, render, check_medical_desktop)
+    mount_medical_trace(app, config, registry, pipeline, render, check_medical_desktop)
     mount_medical_extract(app, config, registry, pipeline, render, check_medical_desktop)
     mount_medical_manuscript(app, config, registry, pipeline, render, check_medical_desktop)
     mount_medical_research(app, config, registry, pipeline, render, json_body)

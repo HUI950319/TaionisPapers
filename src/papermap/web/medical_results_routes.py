@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -105,6 +106,30 @@ def mount_medical_results(app, config, registry, render, json_body, reader_pdf, 
     def medical_gaps_report(request: Request, ids: str = "", modifier: str = ""):
         _, _, _, gaps = evidence_view(request, ids, modifier)
         return download(gaps["markdown"], "medical-gaps.md", "text/markdown")
+
+    @app.get("/medical-progress", response_class=HTMLResponse)
+    def medical_progress_page(request: Request, ids: str = "", anchor: int = 0, gap: int = 0,
+                              days: int = 30, offset: int = 0):
+        from .. import medical_progress as progress
+        local(request)
+        items = selection(request, ids, False)[0] if ids else []
+        fields = {k: request.query_params.get(k, "").strip() for k in progress.AXES}
+        overrides = {k: v for k, v in fields.items() if v}
+        try:
+            comparison = progress.compare(registry, items, anchor, overrides)
+            signals = progress.signals(registry, gap, days, offset)
+        except ValueError:
+            raise HTTPException(400) from None
+
+        def link(**changes):
+            params = dict(ids=ids, anchor=anchor, gap=gap, days=days, **overrides)
+            return "?" + urlencode({**params, **changes})
+
+        response = render(request, "medical_progress.html", compare=comparison, signals=signals, ids=ids,
+                          fields=fields, link=link, labels={**medical.FIELDS, **medical.COHORT_FIELDS},
+                          tests=seer.TESTS, windows=seer.WINDOWS, decisions=seer.DECISIONS)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/medical-matrix.zip")
     def medical_handoff(request: Request, ids: str = "", modifier: str = ""):

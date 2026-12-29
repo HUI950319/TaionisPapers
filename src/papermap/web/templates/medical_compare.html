@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}{{ _("检索式比较") }} · Taionis Papers{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/medical-triage.css?v={{ static_v }}">
+<link rel="stylesheet" href="/static/medical-compare.css?v={{ static_v }}">
+{% endblock %}
+{% block content %}
+{% set labels = [_("当前式（基准）"), _("精准式"), _("扩展式")] %}
+<div class="mt-page mc" {% if lens %}id="medical-compare" data-lens="{{ lens.id }}" data-sig="{{ lens.sig }}"
+     data-watch="{{ watch.id if watch else 0 }}" data-scope="{{ scope }}" data-url="{{ url }}"{% endif %}>
+  <header class="mt-row">
+    <h1>{{ _("检索式比较") }}</h1><span class="grow"></span>
+    {% if lens %}<a href="/medical-triage?lens={{ lens.id }}#triage-insights">{{ _("纳排归纳") }}</a>{% endif %}
+    <a href="/tracking#tr-watches">{{ _("订阅") }} ↗</a>
+  </header>
+  {% if not lens %}
+    <a href="/tracking">{{ _("请先在「新文献」的「AI 筛选」里创建视角。") }}</a>
+  {% else %}
+    <section class="mt-box" id="mc-editor">
+      <form method="get" class="mt-row" id="mc-source">
+        <label>{{ _("视角") }}
+          <select name="lens">{% for item in lenses %}<option value="{{ item.id }}" {{ 'selected' if item.id == lens.id }}>{{ item.name }}</option>{% endfor %}</select>
+        </label>
+        <label>PubMed · {{ _("订阅") }}
+          <select name="watch"><option value="0">{{ _("手动填写") }}</option>
+            {% for item in watches %}<option value="{{ item.id }}" {{ 'selected' if watch and item.id == watch.id }}>{{ item.label }}{{ ' · ' ~ _('已停用') if not item.enabled }}</option>{% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="secondary">{{ _("重新生成") }}</button>
+        <span class="grow"></span>
+        <span>{{ _("纳入") }} <b>{{ insights.included }}</b> · {{ _("排除") }} <b>{{ insights.excluded }}</b></span>
+      </form>
+      {% if insights.proposals %}
+        <p class="muted">{{ _("根据本视角的人工纳排选取标题词。AND 缩小范围，OR 可能引入无关文献，请逐式核对。") }}</p>
+      {% else %}
+        <p class="muted">{{ _("选择订阅或手填基准式，再填一个不同的备选式即可比较。") }}
+          <a href="/medical-triage?lens={{ lens.id }}">{{ _("去速筛") }} ↗</a> · {{ _("样本不足。纳入与排除各至少 3 篇后再生成检索词建议。") if not insights.enough else _("暂无可建议的检索词") }}</p>
+      {% endif %}
+      <div class="mc-grid">
+        {% for q in queries %}
+          <label><b>{{ labels[loop.index0] }}</b>
+            <textarea rows="4" maxlength="2000" spellcheck="false" data-slot="{{ loop.index0 }}">{{ q|keep }}</textarea>
+          </label>
+        {% endfor %}
+      </div>
+      <div class="mt-row">
+        <button type="button" id="mc-preview" data-mc-init disabled>{{ _("本地预览") }}</button>
+        <span class="muted">{{ _("确认后才向 PubMed 发送检索式和对照 PMID。试检索不导入文献、不评分、不修改原订阅。") }}</span>
+      </div>
+    </section>
+    <p id="mc-feedback" role="status"></p>
+
+    <dialog id="mc-plan" aria-labelledby="mc-heading">
+      <h2 id="mc-heading">{{ _("确认试检索") }}</h2>
+      <p>{{ _("将下列检索式、入库日期和去重后的 PMID 分批发给 NCBI。请求附带工具名及已配置的联系邮箱，不发送判断、笔记或 PDF。") }}</p>
+      <ol id="mc-planned"></ol>
+      <p>EDAT · <b id="mc-range"></b> · {{ _("预计请求次数") }} <b id="mc-requests"></b></p>
+      <details>
+        <summary>{{ _("全库对照 PMID") }} · <span id="mc-total"></span></summary>
+        <p>{{ _("纳入") }} · <span id="mc-include"></span></p>
+        <p>{{ _("排除") }} · <span id="mc-exclude"></span></p>
+      </details>
+      <p class="muted">{{ _("缺少有效 PMID") }} <b id="mc-missing"></b> · {{ _("纳排冲突，已跳过") }} <b id="mc-conflicts"></b> · {{ _("超过上限，已跳过") }} <b id="mc-skipped"></b></p>
+      <p class="muted">{{ _("对照最多 500 个 PMID，两组各取前 250 个，余量互补。成功后将比较版本保存在本机。") }}</p>
+      <div class="mt-row mt-foot"><button type="button" id="mc-run">{{ _("确认试检索") }}</button>
+        <button type="button" class="secondary" id="mc-cancel">{{ _("取消") }}</button></div>
+    </dialog>
+
+    {% if trial %}
+      <section class="mt-box" id="mc-results" data-version="{{ trial.id }}">
+        <div class="mt-row">
+          <h2>{{ _("已保存的试检索") }}</h2>
+          <select id="mc-history" aria-label="{{ _('比较版本') }}" data-mc-init disabled>
+            {% for ver in history %}<option value="{{ ver.id }}" {{ 'selected' if ver.id == trial.id }}>#{{ ver.id }} · {{ ver.created_at[:19]|replace('T',' ') }} UTC</option>{% endfor %}
+          </select>
+          <button type="button" class="secondary" id="mc-refill" data-mc-init disabled>{{ _("填回检索式") }}</button>
+          <span class="grow"></span>
+          {% if trial.watch %}<span>{{ _("订阅") }} · {{ trial.watch }}</span>{% endif %}
+        </div>
+        {% if not trial.current %}<p class="notice">{{ _("视角定义已变化，重新试检索后才能采用。") }}</p>{% endif %}
+        <details>
+          <summary>{{ _("全库对照 PMID") }} · {{ _("纳入") }} {{ trial.include|length }} · {{ _("排除") }} {{ trial.exclude|length }}</summary>
+          <p>{{ _("纳入") }} · {{ trial.include|join(', ') or '—' }}</p>
+          <p>{{ _("排除") }} · {{ trial.exclude|join(', ') or '—' }}</p>
+          <p class="muted">{{ _("缺少有效 PMID") }} {{ trial.missing }} · {{ _("纳排冲突，已跳过") }} {{ trial.conflicts }} · {{ _("超过上限，已跳过") }} {{ trial.skipped }}</p>
+        </details>
+        <p class="muted">{{ _("命中与误入仅针对上述人工样本，不能据此推断真实召回率。") }}</p>
+        <div class="mt-scroll">
+          <table>
+            <thead>
+              <tr><th rowspan="2">{{ _("检索式") }}</th><th colspan="2">{{ _("全库对照 PMID") }}</th>
+                <th colspan="3">EDAT · {{ trial.since }} – {{ trial.through }}</th></tr>
+              <tr><th>{{ _("已知纳入命中") }}</th><th>{{ _("已知排除误入") }}</th><th>{{ _("已取样 / 命中") }}</th>
+                <th>{{ _("本库未见") }}</th><th>{{ _("较基准新增待筛（估计）") }}</th></tr>
+            </thead>
+            <tbody>
+              {% for row in trial.rows %}<tr>
+                <th scope="row"><a href="#mc-item-{{ row.slot }}">{{ labels[row.slot] }}</a></th>
+                <td>{{ ((trial.include|length - row.missed|length) ~ ' / ' ~ trial.include|length) if trial.include else '—' }}</td>
+                <td>{{ (row.false_hits|length ~ ' / ' ~ trial.exclude|length) if trial.exclude else '—' }}</td>
+                <td>{{ row.sampled }} / {{ row.count }}{% if row.truncated %} · {{ _("已截断") }}{% endif %}</td>
+                <td>{{ '≥ ' if row.truncated }}{{ row.unseen }}</td>
+                <td>{% if not row.slot %}—{% elif row.extra is none %}{{ _("未知") }}{% else %}{{ '≥ ' if row.truncated }}{{ row.extra }}{% endif %}</td>
+              </tr>{% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="muted">{{ _("按首次订阅的入库日期范围，每式取相关度前 {n} 个 PMID，扣除候选和文献库中的已有编号。新增还会扣除基准式命中。≥ 仅表示已观察到的编号数，实际待筛量受题录过滤和其他去重影响。", n=trial.sample_limit) }}</p>
+        {% if trial.rows[0].truncated %}<p class="notice">{{ _("基准式截断，无法确定相对新增。") }}</p>{% endif %}
+        {% for row in trial.rows %}
+          {% set draft = trial.drafts.get(row.slot) %}
+          <article id="mc-item-{{ row.slot }}" data-item="{{ row.slot }}">
+            <strong>{{ labels[row.slot] }}</strong>
+            <code data-query>{{ row.query|keep }}</code>
+            <details>
+              <summary>{{ _("查看 PMID 与解析式") }}</summary>
+              <p>{{ _("漏掉的 PMID") }} · {{ row.missed|join(', ') or '—' }}</p>
+              <p>{{ _("误命中的 PMID") }} · {{ row.false_hits|join(', ') or '—' }}</p>
+              <p>{{ _("本库未见") }} · {{ row.unseen_ids|join(', ') or '—' }}</p>
+              <p>{{ _("PubMed 实际检索式") }} · {{ row.translation or '—' }}</p>
+            </details>
+            <div class="mt-row">
+            {% if draft %}
+              <strong>{{ draft.label }}</strong> · {{ _("已启用") if draft.enabled else _("已停用") }}
+              {% if draft.query != row.query %}<a href="/tracking#tr-watches">{{ _("检索式已改动，请在订阅页管理。") }}</a>
+              {% elif trial.current or draft.enabled %}
+                <button type="button" class="secondary" data-mc-init disabled data-id="{{ draft.id }}" data-revision="{{ draft.revision }}" data-enabled="{{ draft.enabled }}">
+                  {{ _("撤回启用") if draft.enabled else _("启用订阅") }}
+                </button>
+              {% endif %}
+            {% elif row.query in watches|map(attribute='query') %}
+              <a href="/tracking#tr-watches">{{ _("已有同式订阅") }} ↗</a>
+            {% elif trial.current %}
+              <input type="text" maxlength="120" aria-label="{{ _('订阅名称') }}" placeholder="{{ _('订阅名称') }}">
+              <button type="button" class="secondary" data-draft data-mc-init disabled>{{ _("另存为停用草稿") }}</button>
+            {% endif %}
+            </div>
+          </article>
+        {% endfor %}
+      </section>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-compare.js?v={{ static_v }}"></script>{% endblock %}

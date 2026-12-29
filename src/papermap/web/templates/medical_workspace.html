@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "_showjcr.html" import journal with context %}
+{% block title %}{{ _("跨课题工作台") }} · Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-triage.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+<div class="mt-page mw" id="mw" data-source="{{ source }}">
+  <header class="mt-row"><h1>{{ _("跨课题工作台") }}</h1><span class="grow"></span>
+    <a href="/medical-triage">{{ _("文献速筛") }}</a><a href="/projects">{{ _("研究项目") }}</a>
+  </header>
+  {% if not lenses %}<a href="/tracking">{{ _("请先在「新文献」的「AI 筛选」里创建视角。") }}</a>
+  {% else %}
+  <details class="mt-box" {{ 'open' if project and not lenses|selectattr('linked','equalto',project)|list }}>
+    <summary>{{ _("关联研究项目") }}</summary>
+    <p class="muted">{{ _("关联仅用于筛选，不更改订阅、视角定义或已有评分。") }}</p>
+    {% for v in lenses %}
+    <div class="mt-row mw-row" data-lens="{{ v.id }}" data-sig="{{ v.sig }}" data-old="{{ v.linked }}">
+      <strong>{{ v.name }}</strong>
+      {% if v.kind == 'custom' %}
+      <select aria-label="{{ v.name }}"><option value="0">{{ _("未关联") }}</option>
+        {% for pid,name in names.items() %}<option value="{{ pid }}" {{ 'selected' if v.linked == pid }}>{{ name }}</option>{% endfor %}
+      </select><button type="button" class="secondary" data-bind>{{ _("确认保存") }}</button>
+      {% endif %}
+      {% if v.linked %}<a href="/project/{{ v.linked }}">{{ names.get(v.linked,_("已归档")) }} ↗</a>{% endif %}
+    </div>
+    {% endfor %}
+  </details>
+  <nav class="mt-row">{% for key,label in sources.items() %}<a class="tr-tab" href="{{ link(source=key,mode='all') }}" {{ 'aria-current=page' if key == source }}>{{ label }}</a>{% endfor %}
+    <span class="muted">{{ _("每篇只列一次，按视角分别判断。勾选多个视角时，要求每项均达到 6 分。") }}</span></nav>
+  <form method="get" class="mt-box mt-filters">
+    <input type="hidden" name="source" value="{{ source }}"><input type="hidden" name="mode" value="{{ mode }}">
+    <div class="mt-row"><label>{{ _("研究项目") }} · ≥6<select name="project">
+      <option value="0">{{ _("全部") }}</option>
+      {% for pid,name in names.items() %}<option value="{{ pid }}" {{ 'selected' if pid == project }}>{{ name }}</option>{% endfor %}
+    </select></label>
+    <label class="grow">{{ _("搜索") }}<input type="search" name="q" maxlength="200" value="{{ q }}" placeholder="{{ _('标题、期刊、PMID 或 DOI') }}"></label>
+    <button>{{ _("筛选") }}</button><a class="ghost-btn" href="?source={{ source }}">{{ _("清除筛选") }}</a></div>
+    <div class="mt-row mw-row">{% for v in lenses %}<label class="mw-tick"><input type="checkbox" name="lens" value="{{ v.id }}" {{ 'checked' if v.id in selected }}>{{ v.name }}</label>{% endfor %}</div>
+    {% if catalog %}<details {{ 'open' if journal_filters }}><summary>ShowJCR · {{ catalog.year }} · {{ _("期刊筛选与排序") }}</summary>
+      <div class="mt-row">{% include "_journal_controls.html" %}<button class="secondary">{{ _("筛选") }}</button></div>
+    </details>{% elif journal_unavailable %}<p>{{ _("无法读取 ShowJCR，请检查本机数据库路径和版本。") }}</p>{% endif %}
+  </form>
+  <nav class="mt-row mt-counts">{% for key,label in modes.items() if (key != 'unread' or source == 'library') and (key != 'today' or source == 'candidates') %}
+    <a href="{{ link(mode=key) }}" {{ 'aria-current=page' if key == mode }}>{{ label }}{% if key != 'unread' or mode == key %} <b>{{ counts[key] }}</b>{% endif %}</a>
+  {% endfor %}</nav>
+  <p role="status" id="mw-status"></p>
+  {% if items %}
+  <div class="mt-scroll">
+    <table class="mt-box"><thead><tr><th>{{ _("标题") }} · {{ _("期刊") }}</th>
+      {% for v in lenses %}<th><a href="/medical-triage?lens={{ v.id }}&amp;source={{ source }}">{{ v.name }} ↗</a></th>{% endfor %}
+    </tr></thead><tbody>
+    {% for r in items %}<tr data-paper="{{ r.id }}">
+      <td><a href="{{ '/?id=' ~ r.id if source == 'library' else '/tracking?candidate=' ~ r.id ~ '#cand-' ~ r.id }}"><strong>{{ r.title or _("无标题") }}</strong></a>
+        <div class="muted">{{ r.journal or '—' }} · {{ r.year or '—' }}{% if r.pmid %} · PMID {{ r.pmid }}{% endif %}</div>
+        {{ journal(r) }}
+        {% if r.abstract %}<details><summary>{{ _("摘要") }}</summary><p>{{ r.abstract }}</p></details>{% endif %}
+      </td>
+      {% for v in lenses %}{% set cell = r.cells.get(v.id) %}
+      <td data-lens="{{ v.id }}" data-sig="{{ v.sig }}" data-name="{{ v.name }}">
+        {% if cell %}
+        <b class="{{ 'mw-high' if (cell.score or 0) >= 6 }}">{{ '%g'|format(cell.score) if cell.score != none else '—' }}</b> · {{ states[cell.decision] }}
+        {% if cell.reason or cell.note %}<details><summary>{{ _("理由") }}</summary>{{ cell.reason or '' }}<p>{{ cell.note }}</p></details>{% endif %}
+        <details><summary>{{ _("人工判断") }}</summary>
+          <select aria-label="{{ v.name }}">{% for key in ('include','exclude','undecided') %}<option value="{{ key }}" {{ 'selected' if key == cell.decision }}>{{ states[key] }}</option>{% endfor %}</select>
+          <input aria-label="{{ _('理由') }}" placeholder="{{ _('理由') }}" maxlength="500" value="{{ cell.note }}">
+          <button class="secondary" type="button" data-judge>{{ _("预览判断") }}</button>
+        </details>
+        {% if cell.missing and source == 'candidates' and (cell.score or 0) >= 6 %}<a href="/tracking/medical?lens={{ v.id }}&amp;tab=all&amp;min=6&amp;credibility=missing">{{ _("高分待补依据") }} ↗</a>{% endif %}
+        {% endif %}
+      </td>
+      {% endfor %}
+    </tr>{% endfor %}
+    </tbody></table>
+  </div>
+  <nav class="mt-row">{% if offset %}<a href="{{ link(offset=offset-size) }}">← {{ _("上一页") }}</a>{% endif %}
+    <span>{{ offset + 1 }}–{{ offset + items|length }} / {{ counts[mode] }}</span>
+    {% if offset+size < counts[mode] %}<a href="{{ link(offset=offset+size) }}">{{ _("下一页") }} →</a>{% endif %}
+  </nav>
+  {% else %}<p class="mt-box">{{ _("没有符合条件的文献。") }}</p>{% endif %}
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-workspace.js?v={{ static_v }}"></script>{% endblock %}

@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}{{ _("引文溯源") }} · Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-trace.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+{% macro locate(part, paper) -%}
+  <a class="mtc-location" href="{{ part.href(paper) }}" target="_blank" rel="noopener" title="{{ _('定位原句') }}">PDF {{ part.page }} ↗</a>
+{%- endmacro %}
+<div id="medical-trace">
+  <header class="row">
+    <h2 class="grow">{{ _("引文溯源") }}</h2>
+    {% if view %}
+      <a class="ghost-btn" href="/medical-trace">{{ _("选择论文") }}</a>
+      <a class="ghost-btn" href="/medical-results?ids={{ view.paper.id }}">{{ _("医学结果对比") }}</a>
+    {% endif %}
+  </header>
+  <p class="muted">{{ _("本机按编号查找文末条目，按共同用词列出被引论文中的原句。请核实原始研究、人群、比较和结局，自行判断引文是否支持论述。") }}</p>
+  {% if not view %}
+    <form method="get" class="row">
+      <input type="search" class="grow" name="q" value="{{ q|keep }}" maxlength="200" aria-label="{{ _('选择论文') }}" placeholder="{{ _('按标题、DOI 或库内编号查找') }}">
+      <button type="submit">{{ _("搜索") }}</button>
+      {% if offset %}<button class="secondary" name="offset" value="{{ [0, offset - 30]|max }}">{{ _("上一页") }}</button>{% endif %}
+      {% if more %}<button class="secondary" name="offset" value="{{ offset + 30 }}">{{ _("下一页") }}</button>{% endif %}
+    </form>
+    <section class="card mtc-papers">
+      {% for p in papers %}
+        <a href="/medical-trace?paper={{ p.id }}"><small>#{{ p.id }} · {{ p.year or '—' }}</small> {{ p.title or p.doi or p.id }} →</a>
+      {% else %}{{ _("没有符合当前条件的文献。") }}{% endfor %}
+    </section>
+  {% else %}
+    {% set paper = view.paper %}
+    <div class="row mtc-source">
+      <a class="grow" href="/?id={{ paper.id }}">#{{ paper.id }} · {{ paper.title or paper.doi or paper.id }}</a>
+      {% if paper.pdf_revision %}<a href="/reader/{{ paper.id }}" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>{% endif %}
+    </div>
+    {% if not view.claims %}
+      <p class="mtc-warning">{{ view.warning }}</p>
+      {% if view.partial %}<p class="mtc-warning">{{ _("部分页面缺少文字或超出扫描范围，结果可能不完整。") }}</p>{% endif %}
+    {% else %}
+      {% set base = "/medical-trace?paper=" ~ paper.id ~ "&revision=" ~ paper.pdf_revision ~ "&claim=" %}
+      {% set current = view.claims[view.claim] %}
+      <div class="mtc-grid">
+        <section class="card mtc-list">
+          <h3>{{ _("引用原句") }} · <span id="mtc-count">{{ view.claims|length }}</span></h3>
+          <input type="search" id="mtc-filter" aria-label="{{ _('筛选原句或编号') }}" placeholder="{{ _('筛选原句或编号') }}">
+          <nav id="mtc-claims">
+            {% for row in view.claims %}
+              <a href="{{ base }}{{ loop.index0 }}#mtc-review" data-claim="{{ loop.index0 }}" data-numbers="{{ row.numbers|join(',') }}"
+                 {% if loop.index0 == view.claim %}aria-current="true"{% endif %}>
+                <small>PDF {{ row.part.page }} · {{ sections[row.part.section] }} · [{{ row.numbers|join(', ') }}]</small>
+                <span>{{ row.part.text }}</span>
+              </a>
+            {% endfor %}
+          </nav>
+        </section>
+        <div>
+          <div id="mtc-status" role="status"></div>
+          <article id="mtc-review" data-current="{{ view.claim }}" tabindex="-1" aria-live="polite">
+            <section class="card">
+              <div class="row"><h3 class="grow">{{ _("所选论述") }}</h3>{{ sections[current.part.section] }} {{ locate(current.part, paper) }}</div>
+              <blockquote>{{ current.part.text }}</blockquote>
+              <nav class="row" aria-label="{{ _('参考文献') }}">
+                <b>{{ _("文末条目") }}</b>
+                {% for n in current.numbers %}
+                  <a class="ghost-btn" data-number="{{ n }}" href="{{ base }}{{ view.claim }}&amp;number={{ n }}#mtc-review"
+                     {% if n == view.number %}aria-current="true"{% endif %}>[{{ n }}]</a>
+                {% endfor %}
+              </nav>
+              {% for part in view.entry %}
+                <p>{{ part.text }} {{ locate(part, paper) }}</p>
+              {% endfor %}
+              {% if view.warning %}<p class="mtc-warning">{{ view.warning }}</p>{% endif %}
+            </section>
+            {% if view.target %}
+              {% set target = view.target %}
+              <section class="card">
+                <div class="row">
+                  <h3 class="grow">{{ _("库内被引论文") }} · {{ view.match }}</h3>
+                  {% if target.pdf_revision %}<a href="/reader/{{ target.id }}" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>{% endif %}
+                </div>
+                <a href="/?id={{ target.id }}">#{{ target.id }} · {{ target.title or target.doi or target.id }}</a>
+                <div class="muted">{% if target.pmid %}PMID {{ target.pmid }} {% endif %}{{ target.doi }}</div>
+                {% if view.secondary %}<p class="mtc-warning">{{ _("可能为综述、指南或共识，请继续追溯原始研究。") }}</p>{% endif %}
+                {% if target.pdf_revision and not view.warning %}
+                  {% if not view.primary_hits %}
+                    <p class="mtc-warning">{{ _("未在可识别的方法或结果段找到匹配。题名、引言和书目不能证明研究结论。") }}</p>
+                  {% endif %}
+                  {% for part in view.hits %}
+                    <div class="mtc-hit">
+                      <div class="row"><b>{{ sections[part.section] }}</b>{{ locate(part, target) }}
+                        {% set risk = warning(part.section, part.text) %}
+                        {% if risk %}<small class="mtc-warning">{{ risk }}</small>{% endif %}
+                      </div>
+                      <p>{{ part.text }}</p>
+                    </div>
+                  {% endfor %}
+                {% endif %}
+              </section>
+            {% endif %}
+            {% if view.partial %}<p class="mtc-warning">{{ _("部分页面缺少文字或超出扫描范围，结果可能不完整。") }}</p>{% endif %}
+          </article>
+        </div>
+      </div>
+    {% endif %}
+    <p class="muted small">{{ _("支持方括号及部分圆括号编号。跨页原句、上标、双栏和扫描页可能漏识别。只核对当前 PDF，未匹配时请手动查看。") }}</p>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/medical-trace.js?v={{ static_v }}"></script>{% endblock %}

@@ -569,6 +569,8 @@ class Registry:
                 self.conn.execute("UPDATE medical_results SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
             if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='medical_extract_values'").fetchone():
                 self.conn.execute("UPDATE medical_extract_values SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
+            if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='medical_extract_checks'").fetchone():
+                self.conn.execute("UPDATE medical_extract_checks SET paper_id=? WHERE paper_id=?", (existing_id, paper_id))
             if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='medical_triage_decisions'").fetchone():
                 # A pending row is only an undo marker. Never silently discard conflicting decisions.
                 if self.conn.execute("""SELECT 1 FROM medical_triage_decisions a

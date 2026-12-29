@@ -9,9 +9,10 @@
 <div class="med-today" id="med-today">
   <header>
     <div><small>{{ _("每日科研") }} · <time>{{ daily.date }}</time></small><h1>{{ _("科研首页") }}</h1></div>
-    <nav><a href="/tracking">{{ _("新文献") }}</a><a href="/medical-triage">{{ _("文献速筛") }}</a><a href="/medical-brief?period={{ daily.date }}">{{ _("医学日报") }} →</a></nav>
+    <nav><a href="/medical-workspace?mode=today">{{ _("跨课题工作台") }}</a><a href="/tracking">{{ _("新文献") }}</a><a href="/medical-triage">{{ _("文献速筛") }}</a><a href="/medical-brief?period={{ daily.date }}">{{ _("医学日报") }} →</a></nav>
   </header>
   <div role="status" aria-live="polite" id="today-status"></div>
+  <a href="/medical-progress#mg-live">{{ _("选题对照与缺口追踪") }} →</a>
   <div id="today-live" data-token="{{ daily.token }}" data-busy="{{ 1 if daily.running or daily.tracking else 0 }}">
     <div class="today-kpis">
       <div><span>{{ _("今日新增") }}</span><b>{{ daily.today }}</b><small>{{ _("按首次发现日期") }}</small></div>

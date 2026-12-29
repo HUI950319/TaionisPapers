@@ -12,11 +12,19 @@ def _stamp(day):
     return datetime.combine(day, datetime.min.time()).astimezone(timezone.utc).isoformat()
 
 
+def day_bounds(day=None):
+    day = day or datetime.now().date()
+    return _stamp(day), _stamp(day + timedelta(days=1))
+
+
+# Compare instants, including timestamps imported with a non-UTC offset.
+DAY_FILTER = "julianday(c.created_at)>=julianday(?) AND julianday(c.created_at)<julianday(?)"
+
+
 def dashboard(registry, config):
     day = datetime.now().date()
-    bounds = (_stamp(day), _stamp(day + timedelta(days=1)))
     views = [v for v in screening.lenses(registry, config, with_pending=False) if not v["broken"]]
-    made = registry.one("SELECT count(*) FROM track_candidates WHERE created_at>=? AND created_at<?", bounds)[0]
+    made = registry.one("SELECT count(*) FROM track_candidates c WHERE " + DAY_FILTER, day_bounds(day))[0]
     total = registry.one("SELECT count(*) FROM track_candidates WHERE status='new'")[0]
     stored = {r["lens_id"]: r for r in registry.query("SELECT * FROM track_screen_jobs")}
     rows, plan, incomplete = [], {}, set()
@@ -85,14 +93,14 @@ def dashboard(registry, config):
 def reading_list(registry, views):
     """Shortlist from today's arrivals, ranked once per paper across current topics."""
     day = datetime.now().date()
-    return [dict(r) for r in registry.query("""
+    return [dict(r) for r in registry.query(f"""
         WITH ranked AS (
             SELECT c.id,c.title,c.title_tr,c.journal,c.journal_issns,c.is_preprint,s.score,s.reason,l.name,
                 row_number() OVER (PARTITION BY c.id ORDER BY s.score DESC,l.id) AS n
             FROM json_each(?) j JOIN track_lenses l ON l.id=cast(j.key AS integer)
             JOIN track_lens_scores s ON s.lens_id=l.id AND s.sig=j.value
             JOIN track_candidates c ON c.id=s.candidate_id
-            WHERE c.status='new' AND c.created_at>=? AND c.created_at<? AND s.score>=?
+            WHERE c.status='new' AND {DAY_FILTER} AND s.score>=?
         ) SELECT * FROM ranked WHERE n=1 ORDER BY score DESC,id DESC LIMIT 4""",
         (json.dumps({v["id"]:v["sig"] for v in views if not v["broken"]}),
-         _stamp(day), _stamp(day + timedelta(days=1)), screening.SHORTLIST_MIN))]
+         *day_bounds(day), screening.SHORTLIST_MIN))]

@@ -1,0 +1,33 @@
+#medical-trace { container-type:inline-size; font-size:14px; line-height:1.6; overflow-wrap:anywhere; padding-bottom:24px; }
+#medical-trace :is(h2,h3) { margin:0; }
+#medical-trace h3 { font-size:14px; }
+#medical-trace .card { margin:0; padding:16px; }
+#medical-trace .row { flex-wrap:wrap; gap:8px; }
+#medical-trace .grow { flex:1 1 180px; min-width:0; }
+#medical-trace [hidden] { display:none; }
+#medical-trace .mtc-papers { margin-top:14px; }
+.mtc-papers a { display:block; padding:10px; border-bottom:1px solid var(--line); }
+.mtc-papers small { display:inline-block; min-width:105px; color:var(--muted); }
+.mtc-source { margin:16px 0; font-weight:600; }
+.mtc-grid { display:grid; grid-template-columns:minmax(245px,35%) minmax(0,1fr); align-items:start; gap:16px; }
+.mtc-list { position:sticky; top:8px; }
+#mtc-filter { width:100%; margin:12px 0; }
+#mtc-claims { max-height:61vh; overflow:auto; }
+#mtc-claims a { display:block; padding:10px; border-radius:8px; color:var(--fg); }
+#mtc-claims small { color:var(--muted); font-weight:600; }
+#mtc-claims span { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+#mtc-claims a:hover, .mtc-papers a:hover { background:var(--side-hover); }
+#medical-trace a[aria-current] { background:var(--accent-soft); color:var(--accent); box-shadow:inset 3px 0 var(--accent); }
+#medical-trace a[aria-current] small { color:var(--accent); }
+#mtc-review { display:grid; gap:12px; scroll-margin:12px; }
+#mtc-review[aria-busy] { opacity:.58; }
+#mtc-review blockquote { margin:14px 0; padding:10px 14px; border-left:3px solid var(--accent); background:var(--accent-soft); }
+#mtc-review p { margin:8px 0 0; }
+.mtc-hit { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+.mtc-location { white-space:nowrap; font-size:13px; }
+.mtc-warning, #mtc-status { color:var(--warn); }
+@container (max-width:735px) {
+  .mtc-grid { grid-template-columns:minmax(0,1fr); }
+  .mtc-list { position:static; }
+  #mtc-claims { max-height:30vh; }
+}

@@ -18,6 +18,11 @@
 #ms-text { resize:vertical; line-height:1.85; width:100%; padding:16px; font-size:16px; box-sizing:border-box }
 #ms-editor .ms-sources { position:sticky; top:12px; max-height:calc(100vh - 64px); overflow:auto }
 #ms-candidates { margin-top:8px }
+#ms-editor .ms-handoff { margin:10px 0; }
+#ms-editor #ms-guide { padding:10px; background:var(--accent-soft); line-height:1.55; border-radius:8px; }
+#ms-editor #ms-filter { margin:8px 4px; }
+#ms-editor .ms-score { overflow-wrap:anywhere; }
+#ms-editor .ms-source[hidden] { display:none; }
 .ms-source,.ms-claim,.ms-version { border-top:1px solid var(--line); margin-top:12px; padding-top:12px }
 .ms-source label { cursor:pointer; font-weight:600 }
 .ms-source label input { vertical-align:middle }

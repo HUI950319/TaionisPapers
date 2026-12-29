@@ -9,9 +9,11 @@
 <div class="mt-page" {% if lens %}id="medical-triage" data-lens="{{ lens.id }}" data-sig="{{ lens.sig }}" data-view="{{ scope.view }}" data-source="{{ scope.source }}"{% endif %}>
   <header class="mt-row">
     <h1>{{ _("文献速筛") }}</h1><span class="grow"></span>
+    <a href="/medical-workspace">{{ _("跨课题工作台") }}</a>
     {% if lens %}
       <a href="#triage-history">{{ _("判断历史") }}</a>
       <a href="#triage-insights">{{ _("纳排归纳") }}</a>
+      <a href="/medical-compare?lens={{ lens.id }}">{{ _("检索式比较") }}</a>
       <a class="ghost-btn" href="/tracking/medical?lens={{ lens.id }}">{{ _("医学筛选复核") }} ↗</a>
     {% else %}<a href="/tracking">{{ _("新文献") }}</a>{% endif %}
   </header>

@@ -33,7 +33,8 @@ def mount_medical_extract(app, config, registry, pipeline, render, check_desktop
     def medical_extract_page(request: Request, ids: str = "", template: str = "seer"):
         view = selection(request, ids, template, True)
         response = render(request, "medical_extract.html", view=view, templates=extract.templates(registry),
-                          states=extract.STATES, labels=extract.LABELS, max_fields=extract.MAX_FIELDS,
+                          states=extract.STATES, checks=extract.CHECKS, labels=extract.LABELS,
+                          batches=extract.batches(registry, view), max_fields=extract.MAX_FIELDS,
                           max_papers=extract.MAX_PAPERS, model=config.effective_llm().get("model", ""))
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -93,3 +94,7 @@ def mount_medical_extract(app, config, registry, pipeline, render, check_desktop
     @app.post("/api/medical-extract/confirm")
     def medical_extract_confirm(request: Request, body: dict):
         return run(request, body, extract.confirm, config)
+
+    @app.post("/api/medical-extract/undo")
+    def medical_extract_undo(request: Request, body: dict):
+        return run(request, body, extract.undo)

@@ -391,6 +391,8 @@
       await openEvidence(`u${updateId}`, start - 1, `/api/reader/${pid}/update/${encodeURIComponent(updateId)}/${encodeURIComponent(params.get("anchor") || "0")}`);
     } else if (evidenceId) {
       await openEvidence(evidenceId, start - 1);
+    } else if (params.has("trace")) {
+      await openEvidence(null, null, null, params);
     } else if (find) {  // opened from full-text search: show the hits on that page
       const q = params.get("phrase") === "1" ? find : find.split(/\s+/).sort((a, b) => b.length - a.length)[0];
       searchInput.value = q;
@@ -431,7 +433,8 @@
   const versionSel = document.getElementById("pdf_version");
   versionSel && versionSel.addEventListener("change", () => {
     const u = new URL(location.href); u.searchParams.set("pv", versionSel.value);
-    ["evidence", "update", "anchor", "page"].forEach(k => u.searchParams.delete(k)); location.href = u.href;
+    if (u.searchParams.has("trace")) u.searchParams.delete("revision");
+    ["evidence", "update", "anchor", "page", "trace"].forEach(k => u.searchParams.delete(k)); location.href = u.href;
   });
   try {  // "Ask AI" only when the reader sits in the paper panel next to the chat
     const ask = document.querySelector('#sel_toolbar [data-act="ask"]');
@@ -444,14 +447,30 @@
     if (sheets) { loadPage(i); requestWindow(); }
     if (rect) flash(i, rect);
   }
-  async function openEvidence(id, fallbackPage, url) {
+  async function openEvidence(id, fallbackPage, url, trace) {
     const notice = document.getElementById("evidence_location");
     const status = document.getElementById("evidence_location_text");
     notice.hidden = false;
     try {
-      const response = await fetch(url || `/api/reader/${pid}/evidence/${encodeURIComponent(id)}`);
-      const entry = await response.json();
-      if (!response.ok || !entry.ok) throw Error(typeof entry.detail === "string" ? entry.detail : t("原文位置已不可用。"));
+      let entry;
+      if (trace) {
+        const back = document.getElementById("evidence_location_back");
+        back.textContent = t("返回论文");
+        back.href = `/?id=${pid}`;
+        if (trace.has("pv") || trace.get("revision") !== info.revision) {
+          throw Error(t("PDF 已经改变，请重新核对原文。"));
+        }
+        entry = await post(`/api/medical-trace/${pid}/locate`, {
+          page:Number(trace.get("page")), trace:trace.get("trace"), revision:info.revision
+        });
+        if (!entry.ok || entry.revision !== info.revision || !info.pages[entry.page]) {
+          throw Error(typeof entry.detail === "string" ? entry.detail : t("原文位置已不可用。"));
+        }
+      } else {
+        const response = await fetch(url || `/api/reader/${pid}/evidence/${encodeURIComponent(id)}`);
+        entry = await response.json();
+        if (!response.ok || !entry.ok) throw Error(typeof entry.detail === "string" ? entry.detail : t("原文位置已不可用。"));
+      }
       const shownPv = new URLSearchParams(location.search).get("pv");
       if (entry.pv && String(entry.pv) !== shownPv) {  // taken from another version of this paper: open that one
         const u = new URL(location.href); u.searchParams.set("pv", entry.pv); location.replace(u.href); return;
@@ -460,7 +479,8 @@
       const rect = entry.rects[0];
       if (entry.back) document.getElementById("evidence_location_back").textContent = t("返回论文");
       document.getElementById("evidence_location_back").href = entry.back || `/evidence?question=${entry.question_id}#evidence-${encodeURIComponent(id)}`;
-      status.textContent = `${url ? "已定位更新卡原句" : "已定位证据"} ${t("· 第")} ${entry.page + 1} ${t("页")}`;
+      status.textContent = trace ? [t("定位原句"), "PDF " + (entry.page + 1), entry.label, entry.warning].filter(Boolean).join(" · ")
+        : `${url ? "已定位更新卡原句" : "已定位证据"} ${t("· 第")} ${entry.page + 1} ${t("页")}`;
       drawHighlights(entry.page);
       goto(entry.page, rect);
       const left = pageEls[entry.page].getBoundingClientRect().left - pagesEl.getBoundingClientRect().left;
@@ -470,7 +490,7 @@
       }
     } catch (error) {
       activeEvidence = null;
-      goto(fallbackPage);
+      if (!trace) goto(fallbackPage);
       status.textContent = error.message;
     }
   }

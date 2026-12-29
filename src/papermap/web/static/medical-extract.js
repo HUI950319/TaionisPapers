@@ -141,6 +141,7 @@
   el("[data-copy]").onclick = () => saveTemplate(true);
   form.onsubmit = e => { e.preventDefault(); saveTemplate(creating); };
   if (!el("#me-sheet")) return;
+  const checks = JSON.parse(el("#me-check-labels").textContent);
 
   function filter(key) {
     state = key;
@@ -195,7 +196,7 @@
     el(".me-context", editor).textContent = el(".me-abstract p", current)?.textContent || "";
     const history = el("#me-history");
     history.open = false;
-    history.hidden = !Number(row.dataset.version);
+    history.hidden = row.dataset.history !== "1";
     el("div", history).replaceChildren();
     el("[role=status]", editor).textContent = row.dataset.state === "stale" ? t("请对照当前原文和定义重新核对。") : "";
     sourceChanged();
@@ -214,9 +215,10 @@
       box.replaceChildren();
       for (const entry of data.history) {
         const p = document.createElement("p"), title = document.createElement("strong");
-        title.textContent = entry.value + " · " + (entry.assisted_by || t("人工核对"));
+        title.textContent = [entry.value, t(checks[entry.status]), entry.assisted_by || t("人工核对"),
+          entry.batch_id && "#" + entry.batch_id.slice(0, 8), entry.undone_at && t("已撤销")].filter(Boolean).join(" · ");
         const f = entry.field;
-        const source = entry.source === "pdf" ? "PDF " + entry.page : t("摘要");
+        const source = entry.source === "pdf" ? ["PDF", entry.page].filter(Boolean).join(" ") : t("摘要");
         p.append(title, "\n", [entry.updated_at, "v" + entry.template_version, f.name, f.definition, f.timepoint, f.unit,
           source, entry.exhibit, entry.revision.slice(0, 10)].filter(Boolean).join(" · "), "\n", entry.quote);
         box.append(p);
@@ -242,16 +244,19 @@
     if (!button) return;
     if (button.hasAttribute("data-review") && !busy) editCell(button.closest(".me-cell"));
     if (button.hasAttribute("data-filter")) filter(button.dataset.filter);
+    if (button.hasAttribute("data-undo") && !busy) undoBatch(button);
   });
 
-  const run = el("[data-extract]"), source = el("#me-source");
+  const run = el("[data-extract]"), source = el("#me-source"), recheck = el("#me-recheck");
   function plan() {
     const queue = [];
     for (const p of papers()) {
       const kind = source.value === "auto" ? (p.dataset.pdf ? "pdf" : "abstract") : source.value;
-      if (p.dataset[kind] && el('[data-state="empty"]', p)) {
+      const ids = all('.me-cell[data-version="0"]', p)
+        .filter(row => recheck.checked || !row.dataset.checked.split(",").includes(kind)).map(row => row.dataset.field);
+      if (p.dataset[kind] && ids.length) {
         queue.push({...version, paper_id:Number(p.dataset.pid), source:kind, revision:p.dataset[kind],
-          approve:true, model:root.dataset.model});
+          approve:true, model:root.dataset.model, recheck:recheck.checked, field_ids:ids});
       }
     }
     run.textContent = t("只补空项") + " · " + queue.length;
@@ -260,44 +265,70 @@
   }
   function setBusy(value) {
     busy = value;
-    for (const control of all("#me-source, #me-template, [data-template-new], [data-template-edit]")) control.disabled = value;
+    for (const control of all("#me-source, #me-recheck, #me-template, [data-template-new], [data-template-edit], [data-undo]"))
+      control.disabled = value;
     el("[data-stop]").hidden = !value;
     el("[data-stop]").disabled = false;
     countSelected();
     plan();
   }
-  source.onchange = plan;
+  async function undoBatch(button) {
+    const label = el("span", button.parentElement).textContent.trim();
+    if (!await pmConfirm(label + "\n\n" + t("撤销本批提取？保留人工确认、其他批次和修订记录。已用额度不会退回。"))) return;
+    setBusy(true);
+    try {
+      const result = await pmApi("/api/medical-extract/undo", {...version, batch_id:button.dataset.undo,
+        last_id:Number(button.dataset.lastId), confirm:true});
+      status.textContent = result.ok ? t("已撤销") + " · #" + button.dataset.undo.slice(0, 8) :
+        result.message || t("操作失败");
+      await update();
+    } catch (_) {
+      status.textContent = t("提交结果未知，请刷新本页查看。");
+    } finally {
+      setBusy(false);
+    }
+  }
+  recheck.onchange = source.onchange = plan;
   el("[data-stop]").onclick = e => { stop = true; e.target.disabled = true; };
   run.onclick = async () => {
     const queue = plan();
     const summary = [root.dataset.model];
+    if (recheck.checked) summary.push(t("同时重查未找到的字段"));
     for (const kind of ["pdf", "abstract"]) {
-      const ids = queue.filter(item => item.source === kind).map(item => "#" + item.paper_id);
+      const ids = queue.filter(item => item.source === kind)
+        .map(item => "#" + item.paper_id + " (" + t("字段") + " × " + item.field_ids.length + ")");
       if (ids.length) summary.push((kind === "pdf" ? "PDF" : t("摘要")) + " × " + ids.length + " · " + ids.join(", "));
     }
     if (!queue.length || busy || !(await pmConfirm(summary.join("\n") + "\n\n" +
-        t("将以上原文和空项定义发送给已配置的模型，可能产生费用。只保存待核对的候选取值，继续吗？")))) return;
+        t("将以上原文和字段定义发送给已配置的模型，可能产生费用。候选取值须人工核对，未找到的字段也会记录。继续吗？")))) return;
     stop = false;
+    recheck.checked = false;
     setBusy(true);
-    const partial = [];
-    let done = 0, saved = 0, skipped = 0, cost = 0, error = "";
+    const partial = [], invalid = [];
+    let done = 0, saved = 0, missing = 0, skipped = 0, cost = 0, error = "", batch = "";
     try {
       for (const item of queue) {
         if (stop) break;
         status.textContent = t("正在提取候选结果…") + " " + (done+1) + "/" + queue.length + " · #" + item.paper_id;
+        if (batch) item.batch_id = batch;
         const result = await pmApi("/api/medical-extract/extract", item);
         if (!result.ok) { error = "#" + item.paper_id + " " + (result.message || t("操作失败")); break; }
+        if (result.batch_id) batch = result.batch_id;
         done++;
         saved += result.saved;
+        missing += result.not_found;
         skipped += result.skipped;
-        if (result.partial) partial.push("#" + item.paper_id);
+        if (result.invalid) invalid.push("#" + item.paper_id);
+        else if (result.partial) partial.push("#" + item.paper_id);
         cost += result.cost || 0;
       }
     } catch (_) {
       error = t("操作失败");
     } finally {
       status.textContent = [done + "/" + queue.length, t("待核对") + " +" + saved,
+        missing ? t("已查未找到") + " +" + missing : "", batch ? "#" + batch.slice(0, 8) : "",
         skipped ? t("已跳过无效或重复结果") + " " + skipped : "", cost ? "$" + cost.toFixed(4) : "",
+        invalid.length ? t("模型结果无效") + " " + invalid.join(", ") : "",
         partial.length ? t("已达到模型输入上限，仅处理了部分原文。") + " " + partial.join(", ") : "", error].filter(Boolean).join(" · ");
       await update();
       setBusy(false);

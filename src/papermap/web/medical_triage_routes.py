@@ -8,9 +8,48 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from .. import i18n, medical_screening, medical_triage as triage, tracking
 from . import journal_filters
+from .. import medical_workspace as workspace
 
 
 def mount_medical_triage(app, config, registry, pipeline, render, check_desktop):
+    @app.get("/medical-workspace", response_class=HTMLResponse)
+    def workspace_page(request: Request, source: str = "candidates", mode: str = "all", q: str = "",
+                       project: int = 0, offset: int = 0):
+        if request.state.remote:
+            raise HTTPException(403)
+        views, names = workspace.context(registry, config)
+        if project and project not in names:
+            raise HTTPException(404)
+        journals, ids = journal_filters.options(request, config, registry, library=source == "library")
+        try:
+            selected = {int(x) for x in request.query_params.getlist("lens")}
+            data = workspace.board(registry, config, views, source, mode, selected, project, q, offset,
+                                   ids, bool(journals["journal_filters"].get("journal_sort")))
+        except ValueError:
+            raise HTTPException(400) from None
+
+        def link(**changes):
+            scope = dict(source=source, mode=mode, q=q, project=project, lens=sorted(selected),
+                         **journals["journal_filters"])
+            return "?" + urlencode({k: v for k, v in {**scope, **changes}.items() if v}, doseq=True)
+
+        return render(request, "medical_workspace.html", lenses=views, names=names, project=project,
+                      source=source, sources=triage.SOURCES, states=triage.STATES, mode=mode, modes=workspace.MODES,
+                      link=link, q=q, selected=selected, **data, **journals)
+
+    @app.post("/api/medical-workspace/project")
+    def workspace_project(request: Request, body: dict):
+        check_desktop(request, body)
+        if set(body) != {"csrf", "lens", "sig", "old", "project", "confirm"} or body["confirm"] is not True:
+            raise HTTPException(400)
+        try:
+            workspace.bind(registry, config, body["lens"], body["sig"], body["old"], body["project"])
+            return dict(ok=True)
+        except ValueError:
+            raise HTTPException(400) from None
+        except triage.Changed:
+            return conflict()
+
     @app.get("/medical-triage", response_class=HTMLResponse)
     def medical_triage_page(request: Request, lens: int = 0, source: str = "candidates", state: str = "all",
                             view: str = "table", sort: str = "new", q: str = "", offset: int = 0, history: int = 0):

@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -70,7 +71,7 @@ def test_local_access_and_approval(study):
     remote = {remote_web.HEADER: remote_web.SECRET}
     for url in ("/medical-extract", "/medical-extract.csv", API + "papers", API + "history"):
         assert web.get(url + f"?ids={pid}&paper_id={pid}&template=seer&field=n", headers=remote).status_code == 403
-    for action in ("template", "extract", "confirm"):
+    for action in ("template", "extract", "confirm", "undo"):
         assert web.post(API + action, json=body, headers=remote).status_code == 403
         assert web.post(API + action, json=dict(body, csrf="wrong")).status_code == 403
     for approve in (False, 1, "true"):
@@ -246,3 +247,176 @@ def test_reject_substrings_and_neutralize_formulas(study, config, registry):
     for value in ("\t=1+2", "\ufeff@SUM(A1)", " ＋1+3", "-1+2", "=cmd"):
         assert fields._csv_cell(value) == "'" + value
     assert fields._csv_cell("-0.2") == "-0.2"
+
+
+def test_complete_empty_reply_skips_repeat_and_budget_until_explicit_recheck(study, config, registry):
+    web, pid, _, mock, body = study
+    args = abstract_body(registry, config, body)
+    mock.outputs.extend(['{"values":[]}'] * 3)
+    first = web.post(API + "extract", json=args).json()
+    second = web.post(API + "extract", json=args).json()
+    assert mock.calls == 1
+    assert first["not_found"] == len(fields.LABELS) and first["saved"] == 0
+    assert second["ok"] and second["cost"] == 0 and second["not_found"] == 0
+    assert registry.one("SELECT used FROM medical_daily_usage WHERE kind='read'")[0] == 1
+    view = fields.sheet(registry, config, [pid])
+    missing = cell(view)
+    assert missing["state"] == "not_found" and missing["checked_sources"] == ["abstract"]
+    assert not missing["confirmed"] and not missing["value"] and missing["version"] == 0
+    assert not registry.query("SELECT * FROM medical_extract_values")
+    page = web.get(f"/medical-extract?ids={pid}").text
+    assert "已查未找到" in page and 'data-checked="abstract"' in page
+    assert web.post(API + "extract", json=dict(args, recheck=1)).status_code == 400
+    assert web.post(API + "extract", json=dict(args, recheck=True)).json()["not_found"] == len(fields.LABELS)
+    assert web.post(API + "extract", json=body).json()["not_found"] == len(fields.LABELS)
+    for source in (args, body):
+        assert web.post(API + "extract", json=source).json()["cost"] == 0
+    assert mock.calls == 3
+    assert set(cell(fields.sheet(registry, config, [pid]))["checked_sources"]) == {"pdf", "abstract"}
+    assert web.post(API + "confirm", json={**args, **MANUAL}).json()["ok"]
+    assert cell(fields.sheet(registry, config, [pid]))["state"] == "confirmed"
+    history = fields.history(registry, pid, "seer", "n")
+    assert [r["status"] for r in history] == ["confirmed", "not_found", "not_found", "not_found"]
+
+
+def test_not_found_reuses_only_matching_source_and_definitions(study, config, registry):
+    web, pid, _, mock, body = study
+    args = abstract_body(registry, config, body)
+    mock.outputs.extend(['{"values":[]}'] * 3)
+    assert web.post(API + "extract", json=args).json()["ok"]
+    core = fields.templates(registry)[0]
+    revised = [dict(f, unit="patients") if f["id"] == "n" else f for f in core["fields"]]
+    edit = dict(body, name="Updated", fields=revised)
+    assert web.post(API + "template", json=edit).json()["version"] == 2
+    args["template_version"] = 2
+    assert web.post(API + "extract", json=args).json()["not_found"] == 1
+    assert [f["id"] for f in json.loads(mock.last_messages[1]["content"].split("\n\n")[0])] == ["n"]
+    registry.update_paper(pid, abstract="A new source with 45 participants.")
+    assert web.post(API + "extract", json=args).status_code == 409
+    updated = abstract_body(registry, config, args)
+    assert web.post(API + "extract", json=updated).json()["not_found"] == len(revised)
+    assert mock.calls == 3
+
+
+def test_truncated_invalid_and_failed_checks_stay_retryable(study, config, registry):
+    web, pid, _, mock, body = study
+    args = abstract_body(registry, config, body)
+    limit = config.llm["max_input_chars"]
+    prefix = json.dumps(fields.templates(registry)[0]["fields"], ensure_ascii=False) + "\n\n"
+    config.llm["max_input_chars"] = len(prefix) + 32
+    mock.outputs.extend(['{"values":[]}', '{"values":[{"field_id":"n","value":"999"}]}',
+                         "invalid", "invalid", '{"values":[]}'])
+    assert web.post(API + "extract", json=args).json()["partial"]
+    config.llm["max_input_chars"] = limit
+    assert web.post(API + "extract", json=args).json()["skipped"] == 1
+    assert web.post(API + "extract", json=args).status_code == 502
+    missing = cell(fields.sheet(registry, config, [pid]))
+    assert missing["state"] == "empty" and not missing["checked_sources"]
+    assert [r["status"] for r in fields.history(registry, pid, "seer", "n")] == ["failed", "invalid", "partial"]
+    assert web.post(API + "extract", json=args).json()["not_found"] == len(fields.LABELS)
+    assert mock.calls == 5
+
+
+def test_batch_undo_preserves_confirmation_and_history_after_merge(study, config, registry):
+    web, pid, _, mock, body = study
+    args = abstract_body(registry, config, body)
+    second = registry.create_paper(title="Other study", abstract=ABSTRACT)
+    mock.outputs.extend([json.dumps({"values": [MANUAL]})] * 2)
+    first = web.post(API + "extract", json=args).json()
+    batch = first["batch_id"]
+    initial = fields.batches(registry, fields.sheet(registry, config, [pid]))[0]
+    assert first["not_found"] == len(fields.LABELS) - 1
+    assert web.post(API + "extract", json=dict(args, paper_id=second, batch_id=batch)).json()["saved"] == 1
+    pending = cell(fields.sheet(registry, config, [pid]))
+    checked = {**args, **MANUAL, "version": pending["version"]}
+    assert web.post(API + "confirm", json=checked).json()["ok"]
+    merged = registry.create_paper(title="Merged study", abstract=ABSTRACT)
+    registry.merge_duplicate_paper(second, merged)
+    assert cell(fields.sheet(registry, config, [merged]), "cohort")["state"] == "not_found"
+    assert f'data-undo="{batch}"' not in web.get(f"/medical-extract?ids={pid}").text
+    assert f'data-undo="{batch}"' in web.get(f"/medical-extract?ids={pid},{merged}").text
+    undo = dict(csrf=args["csrf"], template_id="seer", batch_id=batch, confirm=True)
+    assert web.post(API + "undo", json=dict(undo, confirm=1)).status_code == 400
+    assert web.post(API + "undo", json=dict(undo, template_id="clinical")).status_code == 409
+    assert web.post(API + "undo", json=dict(undo, last_id=initial["last_id"])).status_code == 409
+    assert web.post(API + "undo", json=undo).json()["ok"]
+    assert web.post(API + "undo", json=undo).status_code == 409
+    assert cell(fields.sheet(registry, config, [pid]))["state"] == "confirmed"
+    assert fields.sheet(registry, config, [merged])["counts"]["empty"] == len(fields.LABELS)
+    old, = fields.history(registry, merged, "seer", "n")
+    assert old["value"] == "51" and old["undone_at"] and old["batch_id"] == batch
+    assert registry.query("PRAGMA foreign_key_check") == []
+    assert web.post(API + "confirm", json={**args, **MANUAL, "paper_id": merged}).json()["ok"]
+    assert mock.calls == 2
+
+
+def test_failed_envelope_and_stale_preview_do_not_cache_omissions(study, config, registry, monkeypatch):
+    web, pid, _, mock, body = study
+    args = abstract_body(registry, config, body)
+    assert web.post(API + "extract", json=dict(args, field_ids=["n"])).status_code == 409
+    assert not mock.calls
+    mock.outputs.extend(['{"values":[],"error":"unavailable"}', '{"result":{"values":[]},"incomplete":',
+                         '{"values":[]}'])
+    for _ in range(2):
+        result = web.post(API + "extract", json=args).json()
+        assert result["not_found"] == 0 and cell(fields.sheet(registry, config, [pid]))["last_check"] == "invalid"
+    original = mock.create
+
+    def truncated(**kwargs):
+        reply = original(**kwargs)
+        reply.usage.completion_tokens = kwargs["max_tokens"]
+        return reply
+
+    monkeypatch.setattr(mock, "create", truncated)
+    result = web.post(API + "extract", json=args).json()
+    assert result["partial"] and result["not_found"] == 0 and mock.calls == 3
+
+
+def test_old_library_values_remain_reviewable_in_read_only_snapshot(study, config, registry):
+    _, pid, _, _, body = study
+    registry.ensure_schema(fields.SCHEMA.split("CREATE TABLE IF NOT EXISTS medical_extract_checks")[0])
+    field = next(f for f in fields.templates(registry)[0]["fields"] if f["id"] == "n")
+    registry.execute("""INSERT INTO medical_extract_values
+        (paper_id,template_id,template_version,field_id,field_json,value,source,revision,page,quote,exhibit,
+         assisted_by,confirmed,updated_at) VALUES(?,'seer',1,'n',?,'53','pdf',?,2,?,'Table 2','old',0,'now')""",
+        (pid, json.dumps(field, ensure_ascii=False), body["revision"], QUOTE))
+    with sqlite3.connect(":memory:", factory=_LibraryReader) as reader:
+        reader.row_factory = sqlite3.Row
+        registry.conn.backup(reader)
+        reader.execute("PRAGMA query_only=ON")
+        view = fields.sheet(reader, config.knowledge_dir, [pid])
+        assert cell(view)["state"] == "pending" and fields.batches(reader, view) == []
+        assert fields.history(reader, pid, "seer", "n")[0]["value"] == "53"
+    calls = []
+
+    def reply(prompt, payload, *args, **kwargs):
+        calls.append(payload)
+        return SimpleNamespace(data={"values": []}, model="mock", cost_usd=0)
+
+    llm = SimpleNamespace(chat_json=reply)
+    args = abstract_body(registry, config, body)
+    fields.extract(registry, config, llm, args)
+    fields.extract(registry, config, llm, args)
+    assert len(calls) == 1 and '"id": "n"' not in calls[0]
+    assert cell(fields.sheet(registry, config, [pid]))["value"] == "53"
+
+
+def test_recheck_never_overwrites_values_and_undo_ignores_later_batches(study, registry, config):
+    web, pid, _, mock, body = study
+    args = abstract_body(registry, config, body)
+    mock.outputs.extend(['{"values":[]}', json.dumps({"values": [MANUAL]}), '{"values":[]}', '{"values":[]}'])
+    first = web.post(API + "extract", json=args).json()
+    repeat = dict(args, recheck=True)
+    later = web.post(API + "extract", json=repeat).json()
+    assert later["batch_id"] != first["batch_id"] and later["saved"] == 1
+    undo = dict(csrf=args["csrf"], template_id="seer", batch_id=first["batch_id"], confirm=True)
+    assert web.post(API + "undo", json=undo).json()["ok"]
+    view = fields.sheet(registry, config, [pid])
+    assert cell(view)["state"] == "pending" and cell(view, "cohort")["state"] == "not_found"
+    assert web.post(API + "extract", json=args).json()["cost"] == 0
+    assert web.post(API + "extract", json=repeat).json()["ok"]
+    assert '"id": "n"' not in mock.last_messages[1]["content"]
+    assert web.post(API + "confirm", json={**args, **MANUAL, "version": cell(view)["version"]}).json()["ok"]
+    assert web.post(API + "extract", json=repeat).json()["ok"]
+    assert '"id": "n"' not in mock.last_messages[1]["content"] and mock.calls == 4
+    assert cell(fields.sheet(registry, config, [pid]))["state"] == "confirmed"

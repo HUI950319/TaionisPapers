@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ _("选题对照与缺口追踪") }} · Taionis Papers{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/medical-triage.css?v={{ static_v }}">
+<link rel="stylesheet" href="/static/medical-progress.css?v={{ static_v }}">{% endblock %}
+{% block content %}
+<div class="mt-page mgp">
+  <header class="mt-row">
+    <h1 class="grow">{{ _("选题对照与缺口追踪") }}</h1>
+    <a href="#mg-live">{{ _("证据缺口") }} ↓</a>
+    <a href="/medical-brief">{{ _("科研简报") }}</a>
+    {% if ids %}<a href="/medical-matrix?ids={{ ids }}">{{ _("医学证据矩阵") }}</a>
+    <a href="/medical-results?ids={{ ids }}#med-overlap">{{ _("SEER 队列对照") }}</a>{% endif %}
+  </header>
+  {% set c=compare %}{% set g=signals %}
+  {% if c.base %}
+  <section class="mt-box">
+    <form method="get">
+      <input type="hidden" name="ids" value="{{ ids }}"><input type="hidden" name="days" value="{{ g.days }}">
+      {% if g.current %}<input type="hidden" name="gap" value="{{ g.current.id }}">{% endif %}
+      <div class="mt-row">
+        <label class="grow">{{ _("基准结果") }}
+          <select name="anchor">{% for r in c.options %}<option value="{{ r.id }}" {{ 'selected' if c.base.id == r.id }}>R{{ r.id }} · {{ r.title }} · {{ r.exposure }} / {{ r.reference }} · {{ r.endpoint }}</option>{% endfor %}</select>
+        </label>
+        <button>{{ _("对照") }}</button><a href="?ids={{ ids }}&amp;anchor={{ c.base.id }}">{{ _("重置") }}</a>
+      </div>
+      <p class="muted">{{ _("留空沿用基准结果。改写字段仅用于试比，队列核对始终使用两篇论文的实际记录。") }}</p>
+      <div class="mgp-grid">{% for k in c.axes %}<label>{{ labels[k] }}<input name="{{ k }}" value="{{ fields[k] }}" maxlength="200" placeholder="{{ c.base[k] or '—' }}"></label>{% endfor %}</div>
+    </form>
+    <div class="mgp-counts">
+      <span>{{ _("论文") }} <b>{{ c.papers }}</b></span>
+      <span>{{ _("六项文字均一致") }} <b>{{ c.matches }}</b> / {{ c.rows|length }}</span>
+      <span>{{ _("其中有正式交互检验记录") }} <b>{{ c.formal }}</b></span>
+      <span>{{ _("与基准诊断年份有交集的其他 SEER 论文") }} <b>{{ c.overlap }}</b></span>
+    </div>
+    <p class="muted">{{ _("只比较已确认且版本有效的结果。按字段文字比较，不合并同义词。未匹配不能证明创新性，年份交集不能确定重复病例数。") }}</p>
+    {% if not c.complete %}<p class="notice">{{ _("目标有缺项，暂不能判断六项均一致。") }}</p>{% endif %}
+    <div class="mt-scroll">
+    <table><thead><tr><th>{{ _("论文") }} · {{ _("结果") }}</th><th>{{ _("选题差异") }}</th>
+      <th>SEER · {{ _("队列") }}</th><th>{{ _("统计模型") }} · {{ _("效应量及类型") }}</th></tr></thead>
+    <tbody>
+      {% for x in c.rows %}{% set r=x.row %}{% set pair=x.pair %}
+      <tr>
+        <td><a href="/medical-matrix?ids={{ ids }}#matrix-result-{{ r.id }}">R{{ r.id }} · {{ r.title }}</a>
+          {% if c.base.id == r.id %}<strong>{{ _("基准结果") }}</strong>{% endif %}
+          <div>{{ r.exposure or '—' }} / {{ r.reference or '—' }} · {{ r.endpoint or '—' }} · {{ r.modifier or '—' }}</div>
+          <a href="/reader/{{ r.paper_id }}?page={{ r.page }}&amp;trace=r{{ r.id }}.{{ r.version }}&amp;revision={{ r.revision }}" target="_blank" rel="noopener">{{ _("定位原句") }} · PDF {{ r.page }}</a>
+        </td>
+        <td><strong>{{ x.same|length }}/6</strong>
+          {% if x.exact %}{{ _("六项文字均一致") }}{% endif %}
+          {% for k in x.different %}<div>{{ labels[k] }} · {{ r[k] }}</div>{% endfor %}
+          {% if x.unknown %}<div class="muted">{{ _("待核实") }} · {% for k in x.unknown %}{{ labels[k] }}{{ ' / ' if not loop.last }}{% endfor %}</div>{% endif %}
+        </td>
+        <td>{{ r.database or '—' }} · {{ r.start_year or '—' }}–{{ r.end_year or '—' }} · n={{ r.n or '—' }}
+          {% if pair %}<div>{{ windows[pair.window.kind] }}{% if pair.window.start %} · {{ pair.window.start }}–{{ pair.window.end }}{% endif %}</div>
+            {% if x.sample != 'unknown' %}<small>{{ _("样本量记录相同") if x.sample == 'same' else _("样本量记录不同") }}</small>{% endif %}
+            {% if pair.previous and not pair.outdated %}<strong>{{ _("人工判断") }} · {{ decisions[pair.previous.decision] }}</strong><div>{{ pair.previous.note }}</div>
+            {% elif pair.possible_duplicate %}<strong>{{ _("可能复用病例") }} · {{ _("待核实") }}</strong>{% endif %}
+            {% if pair.outdated %}<div>{{ _("旧判断需重核") }}</div>{% endif %}
+            <details><summary>{{ _("SEER 队列对照") }}</summary>
+              {% for k in ('registry_release','registry_coverage','cancer_site','histology','stage','eligibility','time_zero') %}
+                <p>{{ labels[k] }} · {{ c.base[k] or '—' }} → {{ r[k] or '—' }}</p>
+              {% endfor %}
+            </details>
+          {% endif %}
+        </td>
+        <td>{{ r.model or '—' }}<div class="muted">{{ x.methods|join(' · ') }}</div>
+          <strong>{{ r.effect or '—' }} · {{ r.ci95 or '—' }}</strong>
+          <div>{{ tests[x.test] }}{% if x.test == 'formal' %} · {{ r.interaction_p }}{% endif %}</div>
+          <details><summary>{{ _("调整变量") }}</summary>{{ r.adjustments or '—' }}</details>
+        </td>
+      </tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+  {% else %}<p class="mt-box">{{ _("在医学证据矩阵中选择已确认的结果，可逐项比较研究设计及 SEER 队列。") }}
+    <a href="/medical-extract">{{ _("数据提取") }} ↗</a></p>{% endif %}
+  <section class="mt-box" id="mg-live">
+    <div class="mt-row"><h2 class="grow">{{ _("证据缺口") }} · {{ _("新文献") }}</h2>
+      <a href="/evidence">{{ _("证据笔记") }}</a><a href="/medical-workspace">{{ _("跨课题工作台") }}</a>
+    </div>
+    {% if g.current %}
+    <form method="get" action="#mg-live" class="mt-row">
+      {% if ids %}<input type="hidden" name="ids" value="{{ ids }}">{% endif %}
+      {% if c.base %}<input type="hidden" name="anchor" value="{{ c.base.id }}">{% endif %}
+      {% for k,v in fields.items() if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+      <select name="gap" aria-label="{{ _('证据缺口') }}" class="grow">{% for item in g.gaps %}<option value="{{ item.id }}" {{ 'selected' if g.current.id == item.id }}>{{ item.title }} · {{ item.text }}</option>{% endfor %}</select>
+      <select name="days" aria-label="{{ _('时间范围') }}">{% for n in (7,30,90,0) %}<option value="{{ n }}" {{ 'selected' if n == g.days }}>{{ n ~ ' d' if n else _("全部") }}</option>{% endfor %}</select>
+      <button>{{ _("筛选") }}</button>
+    </form>
+    <p><a href="/evidence?question={{ g.current.question_id }}#gaps">{{ g.current.text }}</a> · {{ g.terms|join(' · ') }}</p>
+    <p class="muted">{{ _("按首次发现日期与当前缺口词重查本地标题和摘要，不联网、不改判断。命中只提示阅读线索。") }}</p>
+    <strong>{{ g.total }} · {{ _("新文献") }}</strong>
+    {% for hit in g.hits %}
+    <article><a href="/tracking?candidate={{ hit.id }}#cand-{{ hit.id }}">{{ hit.title }}</a>
+      <div class="muted">{{ hit.journal or '—' }} · {{ hit.year or '—' }} · {{ hit.matched|join(' · ') }}</div>
+      {% if hit.snippet %}<details><summary>{{ _("摘要") }}</summary>{{ hit.snippet }}</details>{% endif %}
+    </article>{% endfor %}
+    <nav class="mt-row">{% if g.offset %}<a href="{{ link(offset=g.offset-g.size) }}#mg-live">{{ _("上一页") }}</a>{% endif %}
+      {% if g.offset+g.size < g.total %}<a href="{{ link(offset=g.offset+g.size) }}#mg-live">{{ _("下一页") }}</a>{% endif %}
+    </nav>
+    {% else %}<p>{{ _("暂无开放的证据缺口。") }}</p>{% endif %}
+  </section>
+</div>
+{% endblock %}

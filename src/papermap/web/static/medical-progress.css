@@ -1,0 +1,9 @@
+.mgp .mgp-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:12px; }
+.mgp label { display:grid; gap:5px; font-size:13px; }
+.mgp :is(label,input,select) { max-width:100%; min-width:0; }
+.mgp .mgp-counts { margin-top:18px; display:flex; flex-wrap:wrap; gap:8px 20px; }
+.mgp .mgp-counts b { font-size:19px; color:var(--accent); }
+.mgp th { width:25%; min-width:190px; }
+.mgp td :is(strong,small,details,div) { display:block; margin-top:5px; }
+.mgp article { padding:14px 0; border-top:1px solid var(--line); margin-top:6px; line-height:1.65; }
+.mgp #mg-live { scroll-margin-top:75px; }

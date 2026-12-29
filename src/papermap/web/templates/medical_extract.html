@@ -53,13 +53,28 @@
         </select>
       </label>
       <span class="muted small">{{ model }}</span>
+      <label class="me-recheck"><input id="me-recheck" type="checkbox">{{ _("同时重查未找到的字段") }}</label>
       <button data-extract>{{ _("只补空项") }}</button>
       <button data-stop class="secondary" hidden>{{ _("完成本篇后停止") }}</button>
     </div>
     <p class="small muted">{{ _("只发送选定来源的可提取文字和空项定义。模型取值须逐项核对，原句匹配不代表结论成立。") }}</p>
+    <p class="small muted">{{ _("未找到仅指模型未从该版本的可提取文字中给出取值。") }}</p>
     <div role="status" id="me-status"></div>
   </section>
+  <script type="application/json" id="me-check-labels">{{ checks|tojson }}</script>
   <div id="me-sheet">
+    {% if batches %}
+    <details class="me-panel" id="me-batches">
+      <summary>{{ _("提取批次") }} · {{ batches|length }}</summary>
+      {% for batch in batches %}
+      <div class="row">
+        <span class="grow">#{{ batch.batch_id[:8] }} · {{ batch.updated_at[:19]|replace('T',' ') }} UTC
+          · {{ _("论文") }} #{{ batch.paper_ids|replace(',', ', #') }} · {{ _("字段") }} × {{ batch.fields }}</span>
+        <button type="button" class="secondary" data-undo="{{ batch.batch_id }}" data-last-id="{{ batch.last_id }}">{{ _("撤销本批") }}</button>
+      </div>
+      {% endfor %}
+    </details>
+    {% endif %}
     <nav class="row me-filters" aria-label="{{ _('核对状态') }}">
       <button class="ghost-btn" data-filter="" aria-pressed="true">{{ _("全部") }} · {{ view.counts.values()|sum }}</button>
       {% for key, label in states.items() %}
@@ -76,7 +91,8 @@
         <a href="/?id={{ paper.id }}" target="_blank" rel="noopener">#{{ paper.id }} ↗</a>
         {% if paper.pmid %}<span>PMID {{ paper.pmid }}</span>{% endif %}
         {% if paper.doi %}<span>DOI {{ paper.doi }}</span>{% endif %}
-        {% if paper.pdf_revision %}<a href="/reader/{{ paper.id }}" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>{% endif %}
+        {% if paper.pdf_revision %}<a href="/medical-trace?paper={{ paper.id }}">{{ _("引文溯源") }}</a>
+        <a href="/reader/{{ paper.id }}" target="_blank" rel="noopener">{{ _("查看 PDF") }} ↗</a>{% endif %}
         {% if not paper.pdf_revision and not paper.abstract_revision %}<span class="me-warning">{{ _("缺少摘要和 PDF。") }}</span>{% endif %}
       </div>
       {% if paper.abstract_revision %}<details class="me-abstract"><summary>{{ _("摘要") }}</summary><p>{{ paper.abstract }}</p></details>{% endif %}
@@ -84,6 +100,7 @@
       {% for cell in paper.cells %}
       {% set f = tpl.fields[loop.index0] %}
       <div class="me-line me-cell" data-state="{{ cell.state }}" data-field="{{ f.id }}" data-version="{{ cell.version }}"
+           data-checked="{{ cell.checked_sources|join(',') }}" data-history="{{ 1 if cell.has_history else 0 }}"
            data-source="{{ cell.source }}" data-page="{{ cell.page or '' }}">
         <div><b class="me-field">{{ f.name }}</b>
           <div class="small muted">{{ [f.definition,f.timepoint,f.unit]|select|join(' · ') }}</div>
@@ -97,7 +114,7 @@
           {% if cell.version %}
           <div class="small me-source">
             {% if cell.source == "pdf" and not cell.source_changed %}
-              <a href="/reader/{{ paper.id }}?page={{ cell.page }}" target="_blank" rel="noopener">PDF {{ cell.page }} ↗</a>
+              <a href="/reader/{{ paper.id }}?page={{ cell.page }}&amp;trace=x{{ cell.version }}&amp;revision={{ cell.revision }}" title="{{ _('定位原句') }}" target="_blank" rel="noopener">PDF {{ cell.page }} ↗</a>
             {% elif cell.source == "pdf" %}PDF {{ cell.page }}{% else %}{{ _("摘要") }}{% endif %}
             <span class="me-exhibit">{{ cell.exhibit }}</span>
             <code title="{{ cell.revision }}">{{ cell.revision[:10] }}</code>
@@ -105,11 +122,20 @@
           <blockquote>{{ cell.quote }}</blockquote>
           {% if cell.source_changed %}<div class="me-warning">{{ _("原文已变更或缺失") }}</div>{% endif %}
           {% if cell.field_changed %}<div class="me-warning">{{ _("字段定义已变更") }} · {{ [cell.field.name,cell.field.definition,cell.field.timepoint,cell.field.unit]|select|join(' · ') }}</div>{% endif %}
-          {% else %}<span class="muted">—</span>{% endif %}
+          {% else %}
+          {% if cell.checked_sources %}
+          <div class="small me-source">
+            {% for checked in cell.checked_sources %}<span>{{ "PDF" if checked == "pdf" else _("摘要") }} <code>{{ paper[checked + "_revision"][:10] }}</code></span>{% endfor %}
+          </div>
+          {% endif %}
+          {% if cell.last_check in ("partial", "invalid", "failed") %}
+          <span class="me-warning">{{ "PDF" if cell.last_source == "pdf" else _("摘要") }} · {{ checks[cell.last_check] }}</span>
+          {% elif not cell.checked_sources %}<span class="muted">—</span>{% endif %}
+          {% endif %}
         </div>
         <div class="me-action">
           <span>{{ states[cell.state] }}</span>
-          <button class="secondary" data-review {% if not paper.pdf_revision and not paper.abstract_revision and not cell.version %}disabled{% endif %}>
+          <button class="secondary" data-review {% if not paper.pdf_revision and not paper.abstract_revision and not cell.has_history %}disabled{% endif %}>
             {{ _("核对 / 修订") if cell.version else _("手动录入") }}
           </button>
         </div>
